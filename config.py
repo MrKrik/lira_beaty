@@ -1,0 +1,42 @@
+"""Настройки приложения, читаемые из .env."""
+
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Все настройки проекта задаются в .env
+TOKEN = os.getenv("BOT_TOKEN", "").strip()
+if not TOKEN:
+    raise RuntimeError("Не задан BOT_TOKEN в .env")
+
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+if not WEBAPP_URL:
+    raise RuntimeError("Не задан WEBAPP_URL в .env")
+
+PROVIDER_TOKEN = os.getenv("PROVIDER_TOKEN", "").strip()
+CURRENCY = os.getenv("CURRENCY", "RUB").upper() if PROVIDER_TOKEN else "XTR"
+SYMBOL = os.getenv(
+    "CURRENCY_SYMBOL",
+    {"RUB": "₽", "EUR": "€", "USD": "$", "XTR": "⭐"}.get(CURRENCY, CURRENCY),
+)
+ADMINS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
+SALON = os.getenv("SALON_NAME", "Студия Лира")
+PORT = int(os.getenv("PORT", "8080"))
+API_BASE_URL = os.getenv("API_BASE_URL", f"http://localhost:{PORT}").strip().rstrip("/")
+CORS_ALLOWED_ORIGINS = [
+    x.strip()
+    for x in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5500").split(",")
+    if x.strip()
+]
+HOLD_SECONDS = int(os.getenv("HOLD_SECONDS", "900"))
+OPEN_HOUR = int(os.getenv("OPEN_HOUR", "10"))
+CLOSE_HOUR = int(os.getenv("CLOSE_HOUR", "20"))
+DAYS_AHEAD = int(os.getenv("DAYS_AHEAD", "14"))
+DB_PATH = os.getenv("DB_PATH", "salon.db")
+
+# Веб-админ-панель. Пустой ADMIN_PASSWORD полностью отключает панель.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+ADMIN_SECRET = os.getenv("ADMIN_SECRET", "").strip() or TOKEN
+ADMIN_SESSION_TTL = int(os.getenv("ADMIN_SESSION_TTL", "43200"))

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Лира — студия красоты</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="./config.js" onerror="this.remove()"></script>
+<script src="./config.local.js" onerror="this.remove()"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f8f5f1;--paper:#fff;--ink:#292322;--muted:#827875;--accent:#815b50;--soft:#eee3dc;--line:#eadfd9;--green:#49745d;--shadow:0 12px 35px #49352b12}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Manrope,Arial,sans-serif;padding:0 0 88px}
+header{padding:24px 20px 18px;background:linear-gradient(135deg,#eadbd1,#f6eee8);border-radius:0 0 28px 28px}
+.top{display:flex;justify-content:space-between;align-items:center}.brand{font:600 27px 'Playfair Display',serif;letter-spacing:.3px}.tag{color:var(--muted);font-size:11px;letter-spacing:1.5px;text-transform:uppercase}
+.avatar{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:#fff8;color:var(--accent);font-weight:800;border:1px solid #fff}
+h1{font:500 30px/1.15 'Playfair Display',serif;margin:24px 0 8px}header p{margin:0;color:#6f5c55;max-width:280px}
+main{max-width:680px;margin:auto;padding:0 16px}.section-head{display:flex;justify-content:space-between;align-items:end;margin:25px 2px 13px}.section-head h2{font:500 22px 'Playfair Display',serif;margin:0}.section-head small{color:var(--muted)}
+.pills{display:flex;gap:8px;overflow:auto;padding:2px 0 10px}.pill{border:1px solid var(--line);background:white;border-radius:30px;padding:8px 14px;white-space:nowrap;color:var(--muted);font:inherit}.pill.active{background:var(--ink);color:white;border-color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.product{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:var(--shadow);min-width:0}.visual{height:142px;display:grid;place-items:center;font-size:58px;background:linear-gradient(145deg,#f0e4dc,#e8d4c8);position:relative}.visual span{filter:drop-shadow(0 8px 6px #60412b22)}.tag-sale{position:absolute;top:10px;left:10px;background:#fff;border-radius:20px;padding:4px 8px;font-size:10px;font-weight:800;color:var(--accent)}.pbody{padding:12px}.pname{font-weight:800;line-height:1.3;min-height:37px}.desc{font-size:11px;color:var(--muted);margin:5px 0 10px;min-height:32px}.buyrow{display:flex;align-items:center;justify-content:space-between;gap:6px}.price{font-weight:800}.add{border:0;background:var(--accent);color:white;border-radius:11px;width:34px;height:34px;font-size:20px;cursor:pointer}
+.panel{background:white;border:1px solid var(--line);border-radius:18px;padding:16px;margin:14px 0;box-shadow:var(--shadow)}.service{display:flex;justify-content:space-between;align-items:center;text-align:left;width:100%;padding:13px 2px;border:0;border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit}.service:last-child{border:0}.service small{display:block;color:var(--muted)}.service[aria-pressed=true]{color:var(--accent);font-weight:800}
+.hidden{display:none!important}.days,.times{display:flex;gap:8px;overflow:auto;padding:8px 0}.day,.time{border:1px solid var(--line);background:white;border-radius:11px;padding:10px 13px;white-space:nowrap;font:inherit}.day[aria-pressed=true],.time[aria-pressed=true]{background:var(--accent);color:white;border-color:var(--accent)}.day:disabled{opacity:.42;cursor:not-allowed;background:#f1eeeb;color:var(--muted)}
+.service-summary{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;margin:8px 0;border-bottom:1px solid var(--line)}.service-summary small{display:block;color:var(--muted)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+input{font:inherit;padding:12px;border:1px solid var(--line);border-radius:11px;width:100%}.primary{border:0;background:var(--ink);color:white;border-radius:12px;padding:13px 17px;font:700 13px Manrope;cursor:pointer}.muted{color:var(--muted)}.total{display:flex;justify-content:space-between;font-weight:800;margin:15px 0}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fffefaed;backdrop-filter:blur(14px);border-top:1px solid var(--line);display:flex;justify-content:center;z-index:4;padding:9px 10px calc(9px + env(safe-area-inset-bottom))}.navin{width:min(680px,100%);display:grid;grid-template-columns:repeat(5,1fr);gap:5px}.navbtn{border:0;background:none;color:var(--muted);font:600 10px Manrope;padding:7px 2px;border-radius:12px}.navbtn b{display:block;font-size:19px}.navbtn.active{background:var(--soft);color:var(--accent)}
+.profile-top{display:flex;align-items:center;gap:13px}.profile-pic{width:58px;height:58px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-size:25px;overflow:hidden}.profile-pic img{width:100%;height:100%;object-fit:cover}.booking{padding:12px 0;border-bottom:1px solid var(--line)}.booking:last-child{border:0}.status{font-size:11px;color:var(--green);font-weight:800}
+.notice{padding:12px;background:#f7eee8;border-radius:12px;color:#745b50;font-size:12px;margin-top:12px}
+@media(min-width:560px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.visual{height:165px}}
+</style></head>
+<body>
+<header><div class="top"><div><div class="brand">LIRA <span class="tag">beauty studio</span></div></div><div class="avatar" id="miniAvatar">L</div></div><h1>Красота начинается<br>с заботы о себе</h1><p>Профессиональный уход и любимые средства — в одном месте.</p></header>
+<main>
+<section id="servicesPage">
+ <div class="section-head"><h2>Услуги студии</h2><small>Запись онлайн</small></div>
+ <div class="panel" id="serviceList">Загружаем услуги…</div>
+ <div id="booking" class="panel hidden">
+  <button class="ghost" id="backServices" type="button">← Все услуги</button>
+  <div class="service-summary"><span><b id="selectedServiceName"></b><small id="selectedServiceDuration"></small></span><b id="selectedServicePrice"></b></div>
+  <b>Выберите дату</b><div class="days" id="days"></div>
+  <b>Свободное время</b><div class="times" id="times"></div>
+  <div id="paybox" class="hidden"><div class="total"><span>К оплате</span><span id="total"></span></div><div class="actions"><button class="primary" id="book">Перейти к оплате</button><button class="ghost" id="testBook">Тестовая запись без оплаты</button></div><p class="muted" id="bookmsg"></p></div>
+ </div>
+</section>
+<section id="shop" class="hidden">
+ <div class="section-head"><h2>Товары</h2><small>Подборка студии</small></div>
+ <div class="pills" id="filters"><button class="pill active" data-cat="Все">Все</button><button class="pill" data-cat="Уход">Уход</button><button class="pill" data-cat="Волосы">Волосы</button><button class="pill" data-cat="Тело">Тело</button><button class="pill" data-cat="Аксессуары">Аксессуары</button></div>
+ <div class="grid" id="products"></div>
+</section>
+<section id="cart" class="hidden"><div class="section-head"><h2>Корзина</h2><small id="cartCount">0 товаров</small></div><div class="panel" id="cartItems">Корзина пока пуста</div><div class="panel total"><span>Итого</span><span id="cartTotal">0 ₽</span></div><p class="notice">Тестовая покупка не списывает оплату, но сохранится в истории клиента.</p><button class="primary" id="testPurchase">Создать тестовую покупку</button><p id="cartMsg" class="muted"></p></section>
+<section id="profile" class="hidden"><div class="section-head"><h2>Мой профиль</h2><small>Личный кабинет</small></div><div class="panel"><div class="profile-top"><div class="profile-pic" id="profilePic">☺</div><div><b id="profileName">Гость</b><div class="muted" id="profileHandle">Профиль клиента</div></div></div><div class="notice" id="profileNote">Откройте приложение в Telegram, чтобы загрузить данные аккаунта.</div></div><div class="section-head"><h2>История заказов и записей</h2></div><div class="panel" id="history">Здесь появятся записи и покупки после входа через Telegram.</div></section>
+<section id="about" class="hidden"><div class="section-head"><h2>О студии</h2></div><div class="panel"><div style="font:500 25px 'Playfair Display'">Lira Beauty Studio</div><p class="muted">Пространство бережного ухода, профессиональных процедур и маленьких ежедневных ритуалов.</p><div class="notice">Тестовый макет. Каталог и корзина демонстрационные; запись и профиль используют API Telegram-бота.</div></div></section>
+</main>
+<nav><div class="navin"><button class="navbtn active" data-page="servicesPage"><b>◷</b>Услуги</button><button class="navbtn" data-page="shop"><b>▦</b>Товары</button><button class="navbtn" data-page="cart"><b>＋</b>Корзина <span id="navCount"></span></button><button class="navbtn" data-page="profile"><b>☺</b>Профиль</button><button class="navbtn" data-page="about"><b>♡</b>Студия</button></div></nav>
+<script>
+// Адрес API автоматически берётся из static/config.js,
+// который bot.py генерирует из API_BASE_URL в .env.
+// Для отдельного frontend-туннеля tuna создайте static/config.local.js
+// по шаблону static/config.local.example.js — он переопределит API_BASE.
+const API_BASE = (window.APP_CONFIG?.API_BASE || '').replace(/\/+$/, '');
+const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const $=s=>document.querySelector(s), money=n=>Number(n).toLocaleString('ru-RU')+' ₽', escapeHtml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let products=[],cart={},CFG=null,S={svc:null,day:null,time:null};
+function renderProducts(cat='Все'){$('#products').innerHTML=products.filter(p=>cat==='Все'||p.cat===cat).map(p=>`<article class="product"><div class="visual">${p.sale?`<span class="tag-sale">${p.sale}</span>`:''}<span>${p.emoji}</span></div><div class="pbody"><div class="pname">${p.name}</div><div class="desc">${p.desc}</div><div class="buyrow"><div class="price">${money(p.price)} ${p.old?`<small class="muted"><s>${money(p.old)}</s></small>`:''}</div><button class="add" data-add="${p.id}" aria-label="Добавить ${p.name}">+</button></div></div></article>`).join('')}
+function renderCart(){let items=Object.entries(cart).filter(([,q])=>q>0);$('#cartCount').textContent=items.reduce((a,[,q])=>a+q,0)+' товаров';$('#navCount').textContent=items.length?'('+items.reduce((a,[,q])=>a+q,0)+')':'';$('#cartItems').innerHTML=items.length?items.map(([id,q])=>{let p=products.find(x=>x.id==id);return `<div class="service"><span>${escapeHtml(p.name)}<small>${money(p.price)} × ${q}</small></span><span><button class="pill" data-dec="${id}">−</button> ${q} <button class="pill" data-inc="${id}">+</button></span></div>`}).join(''):'Корзина пока пуста';$('#cartTotal').textContent=money(items.reduce((a,[id,q])=>a+products.find(p=>p.id==id).price*q,0));$('#testPurchase').disabled=!items.length}
+document.addEventListener('click',e=>{let a=e.target.closest('[data-add]');if(a){let id=a.dataset.add;cart[id]=(cart[id]||0)+1;renderCart();a.textContent='✓';setTimeout(()=>a.textContent='+',700)}let inc=e.target.closest('[data-inc]'),dec=e.target.closest('[data-dec]');if(inc){cart[inc.dataset.inc]=(cart[inc.dataset.inc]||0)+1;renderCart()}if(dec){cart[dec.dataset.dec]=Math.max(0,(cart[dec.dataset.dec]||0)-1);renderCart()}});
+$('#filters').onclick=e=>{let b=e.target.closest('[data-cat]');if(!b)return;document.querySelectorAll('.pill[data-cat]').forEach(x=>x.classList.toggle('active',x===b));renderProducts(b.dataset.cat)};
+document.querySelector('nav').onclick=e=>{let b=e.target.closest('[data-page]');if(!b)return;document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!==b.dataset.page));document.querySelectorAll('.navbtn').forEach(x=>x.classList.toggle('active',x===b));};
+$('#testPurchase').onclick=async()=>{
+ $('#cartMsg').textContent='';
+ if(!tg?.initData){$('#cartMsg').textContent='Для сохранения покупки откройте Mini App в Telegram.';return}
+ const items=Object.entries(cart).filter(([,q])=>q>0).map(([id,quantity])=>({product_id:Number(id),quantity}));
+ if(!items.length){$('#cartMsg').textContent='Добавьте товары в корзину.';return}
+ const button=$('#testPurchase');button.disabled=true;
+ try{
+  const result=await post('/api/test-purchase',{initData:tg.initData,items});
+  cart={};renderCart();
+  $('#cartMsg').textContent=`Тестовая покупка #${result.order_id} сохранена. Сумма: ${money(result.total)}; оплата не списывалась.`;
+  await loadProfile();
+ }catch(e){$('#cartMsg').textContent=e.message}
+ finally{button.disabled=false}
+};
+async function api(path,opt){
+ const url = API_BASE.replace(/\/$/,'') + path;
+ const r = await fetch(url,opt);
+ const type = r.headers.get('content-type') || '';
+ const raw = await r.text();
+ if (!type.includes('application/json')) {
+   throw Error('Сервер API вернул не JSON (HTTP '+r.status+'). Проверьте API_BASE и запущенный bot.py: '+raw.slice(0,90).replace(/\s+/g,' '));
+ }
+ let data;
+ try { data = JSON.parse(raw); } catch (_) { throw Error('Сервер вернул некорректный JSON (HTTP '+r.status+')'); }
+ if(!r.ok) throw Error(data.error || 'Ошибка запроса HTTP '+r.status);
+ return data;
+}
+const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+async function renderDays(){
+ const serviceId=S.svc.id;
+ $('#days').textContent='Загружаем доступные дни…';
+ $('#times').textContent='';
+ try{
+  const data=await api('/api/availability?service_id='+encodeURIComponent(serviceId));
+  if(S.svc?.id!==serviceId)return;
+  $('#days').innerHTML=data.days.map(item=>{
+   const d=new Date(item.date+'T12:00:00');
+   return `<button class="day" data-day="${item.date}"${item.available?'':' disabled'}>${d.toLocaleDateString('ru-RU',{weekday:'short'})}<br>${d.getDate()}</button>`;
+  }).join('');
+  if(!data.days.some(item=>item.available))$('#days').insertAdjacentHTML('beforeend','<span class="muted">Свободных дней нет</span>');
+ }catch(e){if(S.svc?.id===serviceId)$('#days').textContent='Не удалось загрузить даты: '+e.message}
+}
+async function loadSlots(day){
+ const serviceId=S.svc.id;
+ S.day=day;S.time=null;$('#paybox').classList.add('hidden');
+ $('#times').textContent='Загружаем свободное время…';
+ try{
+  const r=await api('/api/slots?date='+encodeURIComponent(day)+'&service_id='+encodeURIComponent(serviceId));
+  if(S.day!==day||S.svc?.id!==serviceId)return;
+  if(!r.slots.length){
+   await renderDays();
+   $('#times').innerHTML='<span class="muted">На этот день свободного времени больше нет</span>';
+   return;
+  }
+  $('#times').innerHTML=r.slots.map(t=>`<button class="time" data-time="${t}">${t}</button>`).join('');
+ }catch(e){if(S.day===day)$('#times').textContent='Не удалось загрузить время: '+e.message}
+}
+$('#days').onclick=e=>{let b=e.target.closest('[data-day]');if(b){document.querySelectorAll('.day').forEach(x=>x.setAttribute('aria-pressed',x===b));loadSlots(b.dataset.day)}};
+$('#times').onclick=e=>{let b=e.target.closest('[data-time]');if(b){S.time=b.dataset.time;document.querySelectorAll('.time').forEach(x=>x.setAttribute('aria-pressed',x===b));$('#total').textContent=money(S.svc.price);$('#bookmsg').textContent='';$('#testBook').disabled=false;$('#paybox').classList.remove('hidden')}};
+async function init(){
+ try{
+  CFG=await api('/api/services');
+  $('#serviceList').innerHTML=CFG.services.map(s=>`<button class="service" data-service="${s.id}"><span>${s.name}<small>${s.duration} минут</small></span><b>${money(s.price)}</b></button>`).join('');
+ }catch(e){$('#serviceList').textContent='Не удалось загрузить услуги: '+e.message}
+ try{
+  const data=await api('/api/products');
+  products=data.products;
+  renderProducts();
+  renderCart();
+ }catch(e){$('#products').textContent='Не удалось загрузить товары: '+e.message}
+}
+$('#serviceList').onclick=e=>{let b=e.target.closest('[data-service]');if(!b)return;S.svc=CFG.services.find(s=>s.id==b.dataset.service);if(!S.svc)return;S.day=null;S.time=null;$('#selectedServiceName').textContent=S.svc.name;$('#selectedServiceDuration').textContent=S.svc.duration+' минут';$('#selectedServicePrice').textContent=money(S.svc.price);$('#serviceList').classList.add('hidden');$('#booking').classList.remove('hidden');$('#paybox').classList.add('hidden');$('#testBook').disabled=false;$('#bookmsg').textContent='';document.querySelectorAll('#serviceList [data-service]').forEach(x=>x.setAttribute('aria-pressed',x===b));renderDays()};
+$('#backServices').onclick=()=>{S.svc=null;S.day=null;S.time=null;$('#booking').classList.add('hidden');$('#serviceList').classList.remove('hidden');$('#days').textContent='';$('#times').textContent='';$('#paybox').classList.add('hidden');$('#bookmsg').textContent='';document.querySelectorAll('#serviceList [data-service]').forEach(x=>x.removeAttribute('aria-pressed'))};
+$('#book').onclick=async()=>{if(!tg?.initData){$('#bookmsg').textContent='Для тестовой записи откройте приложение из Telegram.';return}try{let r=await post('/api/book',{initData:tg.initData,service_id:S.svc.id,date:S.day,time:S.time,promo:null});tg.openInvoice(r.link,status=>{if(status==='paid'){$('#bookmsg').textContent='Оплата прошла! Запись подтверждена.';loadProfile()}})}catch(e){$('#bookmsg').textContent=e.message}};
+$('#testBook').onclick=async()=>{
+ if(!tg?.initData){$('#bookmsg').textContent='Для сохранения записи откройте Mini App в Telegram.';return}
+ if(!S.svc||!S.day||!S.time){$('#bookmsg').textContent='Выберите услугу, дату и время.';return}
+ const button=$('#testBook');button.disabled=true;
+ try{
+  const result=await post('/api/test-booking',{initData:tg.initData,service_id:S.svc.id,date:S.day,time:S.time});
+  $('#bookmsg').textContent=`Тестовая запись #${result.booking_id} сохранена без оплаты.`;
+  await loadProfile();
+ }catch(e){$('#bookmsg').textContent=e.message;button.disabled=false}
+};
+async function loadProfile(){
+ try{
+  if(!tg?.initData)throw Error('noauth');
+  const data=await api('/api/profile?initData='+encodeURIComponent(tg.initData));
+  const user=data.user;
+  const name=[user.first_name,user.last_name].filter(Boolean).join(' ')||'Пользователь Telegram';
+  $('#profileName').textContent=name;
+  $('#profileHandle').textContent=user.username?'@'+user.username:'Клиент студии';
+  $('#profileNote').textContent=data.created_now?'Профиль клиента создан и сохранён. Добро пожаловать!':'Профиль клиента загружен и обновлён.';
+  $('#miniAvatar').textContent=(user.first_name||'L')[0].toUpperCase();
+  if(user.photo_url)$('#profilePic').innerHTML=`<img src="${escapeHtml(user.photo_url)}" alt="Аватар">`;
+  else $('#profilePic').textContent=(user.first_name||'☺')[0].toUpperCase();
+  const entries=[
+   ...(data.bookings||[]).map(item=>({...item,kind:'booking'})),
+   ...(data.orders||[]).map(item=>({...item,kind:'purchase'}))
+  ].sort((a,b)=>b.created-a.created);
+  const statuses={paid:'Оплачено',pending:'Ожидает оплаты',cancelled:'Отменено',test:'Тестовая запись · без оплаты'};
+  $('#history').innerHTML=entries.length?entries.map(item=>{
+   const created=new Date(item.created*1000).toLocaleString('ru-RU');
+   if(item.kind==='booking'){
+    return `<div class="booking"><b>Запись: ${escapeHtml(item.name)}</b><div class="muted">${item.day} · ${item.time} · ${money(item.price)}</div><div class="status">${statuses[item.status]||escapeHtml(item.status)}</div></div>`;
+   }
+   const items=item.items.map(product=>`${escapeHtml(product.name)} × ${product.quantity}`).join(', ');
+   return `<div class="booking"><b>Покупка #${item.id}</b><div class="muted">${items}</div><div class="muted">${created} · ${money(item.total)}</div><div class="status">${item.status==='test'?'Тестовая покупка · без оплаты':escapeHtml(item.status)}</div></div>`;
+  }).join(''):'Пока нет записей или покупок.';
+ }catch(e){$('#profileNote').textContent='Не удалось загрузить профиль: '+(e.message==='noauth'?'откройте Mini App через кнопку бота в Telegram':e.message)}
+}
+renderCart();init();loadProfile();
+</script></body></html>

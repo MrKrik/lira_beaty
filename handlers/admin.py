@@ -1,0 +1,128 @@
+"""Административные команды бота."""
+
+from datetime import date
+
+from aiogram import Bot, Router
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from admin_panel.health import collect_health
+from config import ADMIN_PASSWORD, API_BASE_URL, SYMBOL
+from database import db
+from handlers.filters import admin_only
+
+router = Router()
+
+
+@router.message(Command("addpromo"), admin_only)
+async def add_promo(m: Message):
+    # /addpromo SUMMER percent 15 100 2026-12-31   (лимит и дата необязательны; лимит 0 = без лимита)
+    a = (m.text or "").split()[1:]
+    if len(a) < 3 or a[1] not in ("percent", "fixed") or not a[2].isdigit():
+        return await m.answer(
+            "Формат: /addpromo КОД percent|fixed ЗНАЧЕНИЕ [ЛИМИТ] [ГГГГ-ММ-ДД]\n"
+            "Пример: /addpromo SUMMER percent 15 100 2026-12-31"
+        )
+    value = int(a[2])
+    if value <= 0 or (a[1] == "percent" and value > 100):
+        return await m.answer(
+            "Значение промокода должно быть больше 0; процент не может превышать 100"
+        )
+    if len(a) > 4:
+        try:
+            date.fromisoformat(a[4])
+        except ValueError:
+            return await m.answer("Дата должна быть в формате ГГГГ-ММ-ДД")
+    db.execute(
+        "insert or replace into promos(code,kind,value,max_uses,used,expires,active) "
+        "values(?,?,?,?,0,?,1)",
+        (
+            a[0].upper(),
+            a[1],
+            int(a[2]),
+            int(a[3]) if len(a) > 3 and a[3].isdigit() else 0,
+            a[4] if len(a) > 4 else None,
+        ),
+    )
+    db.commit()
+    await m.answer(f"Промокод {a[0].upper()} сохранён")
+
+
+@router.message(Command("delpromo"), admin_only)
+async def del_promo(m: Message):
+    a = (m.text or "").split()[1:]
+    if a:
+        db.execute("update promos set active=0 where code=?", (a[0].upper(),))
+        db.commit()
+        await m.answer(f"Промокод {a[0].upper()} отключён")
+
+
+@router.message(Command("promos"), admin_only)
+async def list_promos(m: Message):
+    rows = db.execute("select * from promos where active=1").fetchall()
+    await m.answer(
+        "\n".join(
+            f"{r['code']}: -{r['value']}{'%' if r['kind'] == 'percent' else ' ' + SYMBOL}, "
+            f"использован {r['used']}/{r['max_uses'] or '∞'}, до {r['expires'] or '—'}"
+            for r in rows
+        )
+        or "Промокодов нет"
+    )
+
+
+@router.message(Command("bookings"), admin_only)
+async def list_bookings(m: Message):
+    rows = db.execute(
+        "select b.*, s.name from bookings b join services s on s.id=b.service_id "
+        "where status='paid' and day>=? order by day, time",
+        (date.today().isoformat(),),
+    ).fetchall()
+    await m.answer(
+        "\n".join(
+            f"{r['day']} {r['time']} — {r['name']} — {r['user_name']}" for r in rows
+        )
+        or "Записей нет"
+    )
+
+
+@router.message(Command("addservice"), admin_only)
+async def add_service(m: Message):
+    # /addservice 60 2500 Название услуги
+    a = (m.text or "").split(maxsplit=3)[1:]
+    if len(a) < 3 or not (a[0].isdigit() and a[1].isdigit()):
+        return await m.answer("Формат: /addservice МИНУТЫ ЦЕНА Название")
+    db.execute(
+        "insert into services(name,duration,price) values(?,?,?)",
+        (a[2], int(a[0]), int(a[1])),
+    )
+    db.commit()
+    await m.answer("Услуга добавлена")
+
+
+@router.message(Command("admin"), admin_only)
+async def admin_link(m: Message):
+    if not ADMIN_PASSWORD:
+        return await m.answer(
+            "Админ-панель отключена: задайте ADMIN_PASSWORD в .env и перезапустите бота."
+        )
+    url = f"{API_BASE_URL}/admin"
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Открыть админ-панель", url=url)]]
+    )
+    await m.answer(f"Админ-панель: {url}", reply_markup=kb)
+
+
+@router.message(Command("health"), admin_only)
+async def health_command(m: Message, bot: Bot):
+    report = await collect_health(bot)
+    lines = [
+        f"{'✅' if c['ok'] else '❌'} {c['title']}: {c['detail']}"
+        for c in report["checks"]
+    ]
+    lines.append("")
+    lines.append(
+        "Итог: всё в порядке"
+        if report["ok"]
+        else "Итог: есть проблемы — проверьте детали"
+    )
+    await m.answer("\n".join(lines))
