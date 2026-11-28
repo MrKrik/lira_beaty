@@ -40,6 +40,9 @@ def make_db():
             ("Маникюр", 90, 2800, "ногти", 1),
             ("Ремонт ноутбуков", 60, 2000, "ремонт и обслуживание", 1),
             ("Стрижка", 60, 2500, "волосы", 0),
+            # Пара почти одинаковых названий, как в реальной базе.
+            ("Маникюр + покрытие", 90, 3000, "ногти", 1),
+            ("маникюр с покрытием", 60, 2000, "красота и здоровье", 0),
         ],
     )
     database.commit()
@@ -216,6 +219,84 @@ class ApplyCommandTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row["price"], 2700)
         self.assertEqual(row["active"], 1)
+
+    def test_publish_reuses_active_duplicate_instead_of_creating_new(self):
+        """«маникюр с покрытием» не должен создавать второй маникюр."""
+        before = len(self.rows("services"))
+        result = ai_commands.apply_command(
+            {
+                "action": "publish",
+                "item_type": "service",
+                "category": "красота и здоровье",
+                "name": "маникюр с покрытием",
+                "price": 2500,
+            }
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.rows("services")), before)
+        row = self.database.execute(
+            "select * from services where id=?", (result["item_id"],)
+        ).fetchone()
+        self.assertEqual(row["name"], "Маникюр + покрытие")
+        self.assertEqual(row["price"], 2500)
+        self.assertEqual(row["active"], 1)
+        # Категорию существующей позиции не перезаписываем при нечётком совпадении.
+        self.assertEqual(row["category"], "ногти")
+        self.assertIn("сопоставлено", result["message"])
+
+        old = self.database.execute(
+            "select * from services where name='маникюр с покрытием'"
+        ).fetchone()
+        self.assertEqual(old["active"], 0)
+
+    def test_fuzzy_matches_other_word_order(self):
+        result = ai_commands.apply_command(
+            {
+                "action": "update",
+                "item_type": "service",
+                "category": "красота и здоровье",
+                "name": "покрытие маникюр",
+                "price": 3300,
+            }
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["item_id"], 4)
+        row = self.database.execute(
+            "select * from services where id=4"
+        ).fetchone()
+        self.assertEqual(row["price"], 3300)
+        # Приблизительное совпадение не переносит позицию в другую категорию.
+        self.assertEqual(row["category"], "ногти")
+        self.assertIn("сопоставлено", result["message"])
+
+    def test_fuzzy_matches_partial_service_name(self):
+        result = ai_commands.apply_command(
+            {
+                "action": "update",
+                "item_type": "service",
+                "category": "другое",
+                "name": "ремонт",
+                "price": 2100,
+            }
+        )
+        self.assertTrue(result["ok"], result)
+        row = self.database.execute(
+            "select * from services where name='Ремонт ноутбуков'"
+        ).fetchone()
+        self.assertEqual(row["price"], 2100)
+
+    def test_unrelated_name_is_not_matched(self):
+        result = ai_commands.apply_command(
+            {
+                "action": "update",
+                "item_type": "service",
+                "category": "другое",
+                "name": "Педикюр",
+                "price": 1500,
+            }
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("не найдена", result["message"])
 
     def test_update_changes_product_price_and_category(self):
         result = ai_commands.apply_command(

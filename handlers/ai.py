@@ -61,10 +61,13 @@ async def ai_text(m: Message):
     try:
         parsed = await asyncio.to_thread(parse_command, text)
     except AiError as exc:
-        return await m.answer(f"⚠️ {html.escape(str(exc))}")
+        return await m.answer(
+            f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
+        )
     except Exception as exc:
         return await m.answer(
-            f"⚠️ Не удалось разобрать команду: {html.escape(str(exc))}"
+            f"⚠️ Не удалось разобрать команду: {html.escape(str(exc))}",
+            parse_mode="HTML",
         )
 
     pending_id = create_pending(

@@ -6,6 +6,7 @@
 """
 
 import json
+import re
 import time
 import uuid
 from typing import Literal
@@ -88,6 +89,12 @@ TYPE_LABELS = {
     "product": "Товар",
     "service": "Услуга",
     "unknown": "Тип не определён",
+}
+
+TYPE_GENITIVE = {
+    "product": "товара",
+    "service": "услуги",
+    "unknown": "позиции",
 }
 
 # Длительность новой услуги, созданной через AI (в минутах).
@@ -188,15 +195,119 @@ def _normalize_category(category: str) -> str:
     return text or "другое"
 
 
+_WORD_RE = re.compile(r"[0-9a-zа-я]+")
+
+# Слова, которые не помогают отличить одну позицию каталога от другой.
+_STOPWORDS = {
+    "с", "со", "и", "для", "в", "во", "на", "по", "из", "от", "до", "под",
+    "над", "при", "а", "или", "же", "the", "and", "with", "for", "of",
+}
+
+# Окончания для очень грубого стемминга: «покрытие» и «покрытием» → «покрыт».
+_ENDINGS = (
+    "иями", "ями", "ами", "ией", "иях", "ием", "ого", "его", "ому", "ему",
+    "ыми", "ими", "ых", "их", "ая", "ое", "ые", "ие", "ый", "ий", "ой",
+    "ей", "ам", "ям", "ах", "ях", "ом", "ем", "ов", "ев", "ия", "ию",
+    "ии", "а", "я", "ы", "и", "е", "у", "ю", "о", "ь",
+)
+
+# Минимальная похожесть названий, при которой считаем, что позиция найдена.
+MATCH_THRESHOLD = 60
+# Похожесть «это тот же товар/услуга, просто записан иначе».
+NEAR_DUPLICATE = 95
+
+
+def _normalize_text(value: str) -> str:
+    """Приводит название к сравнимому виду: регистр, ё, пунктуация, пробелы."""
+    text = (value or "").casefold().replace("ё", "е")
+    return " ".join(_WORD_RE.findall(text))
+
+
+def _stem(word: str) -> str:
+    for ending in _ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    return word
+
+
+def _tokens(value: str) -> set[str]:
+    return {
+        _stem(word)
+        for word in _normalize_text(value).split()
+        if word not in _STOPWORDS
+    }
+
+
+def _match_score(requested: str, candidate: str) -> int:
+    """Оценивает похожесть названий по шкале 0..100.
+
+    100 — точное совпадение, 95 — те же слова в другом порядке
+    («маникюр с покрытием» и «маникюр + покрытие»), 90 — все слова одного
+    названия входят в другое, 60..80 — частичное совпадение слов.
+    """
+    left, right = _normalize_text(requested), _normalize_text(candidate)
+    if not left or not right:
+        return 0
+    if left == right:
+        return 100
+    left_tokens, right_tokens = _tokens(requested), _tokens(candidate)
+    if not left_tokens or not right_tokens:
+        return 0
+    if left_tokens == right_tokens:
+        return 95
+    if left_tokens <= right_tokens or right_tokens <= left_tokens:
+        return 90
+    common = left_tokens & right_tokens
+    if common:
+        ratio = len(common) / min(len(left_tokens), len(right_tokens))
+        if ratio >= 0.66:
+            return 60 + int(ratio * 20)
+    return 0
+
+
+def _same_name(left: str, right: str) -> bool:
+    return _normalize_text(left) == _normalize_text(right)
+
+
+def _match_note(requested: str, actual: str) -> str:
+    if _same_name(requested, actual):
+        return ""
+    return f" Название сопоставлено с «{actual}»."
+
+
 def _find_rows(table: str, name: str) -> list:
-    """Ищет товары/услуги без учёта регистра (SQLite lower() не работает с кириллицей)."""
-    target = name.casefold()
+    """Ищет товары/услуги по названию с учётом опечаток и другого порядка слов.
+
+    SQLite lower() не работает с кириллицей, поэтому сравнение идёт в Python.
+    """
     rows = db.execute(f"select * from {table} order by active desc, id").fetchall()
-    exact = [row for row in rows if (row["name"] or "").strip().casefold() == target]
+    scored = []
+    for row in rows:
+        score = _match_score(name, row["name"])
+        if score >= MATCH_THRESHOLD:
+            scored.append((score, row))
+    if not scored:
+        return []
+
+    exact = [row for score, row in scored if score >= 100]
     if exact:
         active = [row for row in exact if row["active"]]
-        return active or exact
-    return [row for row in rows if target in (row["name"] or "").casefold()]
+        if active:
+            return active
+        # Точное название снято с продажи. Если есть активный почти-дубль
+        # («Маникюр + покрытие» и «маникюр с покрытием»), обновляем его,
+        # чтобы не плодить одинаковые позиции.
+        near = [
+            row
+            for score, row in scored
+            if score >= NEAR_DUPLICATE and row["active"]
+        ]
+        return near or exact
+
+    best = max(score for score, _ in scored)
+    candidates = [row for score, row in scored if score == best]
+    active = [row for row in candidates if row["active"]]
+    return active or candidates
 
 
 def _find_listings(item_type: str, name: str) -> list[tuple[str, object]]:
@@ -241,6 +352,10 @@ def _result(
 
 def _type_label(item_type: str) -> str:
     return TYPE_LABELS.get(item_type, "Позиция")
+
+
+def _type_genitive(item_type: str) -> str:
+    return TYPE_GENITIVE.get(item_type, "позиции")
 
 
 def _not_found(item_type: str, name: str) -> str:
@@ -319,9 +434,16 @@ def apply_command(parsed: dict) -> dict:
             )
         if matches:
             found_type, row = matches[0]
-            new_category = (
-                category if category != "другое" else (row["category"] or "другое")
-            )
+            old_category = row["category"] or "другое"
+            # Категорию меняем только при точном совпадении названия:
+            # иначе похожая позиция могла бы незаметно переехать в другую группу.
+            if category != "другое" and (
+                _same_name(name, row["name"]) or old_category == "другое"
+            ):
+                new_category = category
+            else:
+                new_category = old_category
+            note = _match_note(name, row["name"])
             with db:
                 db.execute(
                     f"update {_table(found_type)} set price=?, active=1, category=? "
@@ -331,12 +453,12 @@ def apply_command(parsed: dict) -> dict:
             if found_type == "product":
                 message = (
                     f"Товар «{row['name']}» снова в продаже, "
-                    f"категория «{new_category}», цена {price} {SYMBOL}."
+                    f"категория «{new_category}», цена {price} {SYMBOL}.{note}"
                 )
             else:
                 message = (
                     f"Услуга «{row['name']}» снова доступна, "
-                    f"категория «{new_category}», цена {price} {SYMBOL}."
+                    f"категория «{new_category}», цена {price} {SYMBOL}.{note}"
                 )
             return _result(
                 True,
@@ -399,15 +521,23 @@ def apply_command(parsed: dict) -> dict:
         found_type, row = matches[0]
         old_price = row["price"]
         old_category = row["category"] or "другое"
-        new_category = category if category != "другое" else old_category
+        # Как и при публикации, категорию меняем только при точном названии,
+        # чтобы приблизительное совпадение не переносило позицию в другую группу.
+        if category != "другое" and (
+            _same_name(name, row["name"]) or old_category == "другое"
+        ):
+            new_category = category
+        else:
+            new_category = old_category
         with db:
             db.execute(
                 f"update {_table(found_type)} set price=?, category=? where id=?",
                 (price, new_category, row["id"]),
             )
         message = (
-            f"Цена {_type_label(found_type).lower()} «{row['name']}» изменена: "
+            f"Цена {_type_genitive(found_type)} «{row['name']}» изменена: "
             f"{old_price} → {price} {SYMBOL}."
+            f"{_match_note(name, row['name'])}"
         )
         if new_category != old_category:
             message += f" Категория: «{old_category}» → «{new_category}»."
@@ -430,11 +560,12 @@ def apply_command(parsed: dict) -> dict:
                 category=category,
             )
         found_type, row = matches[0]
+        note = _match_note(name, row["name"])
         if not row["active"]:
             if found_type == "product":
-                message = f"Товар «{row['name']}» уже снят с продажи."
+                message = f"Товар «{row['name']}» уже снят с продажи.{note}"
             else:
-                message = f"Услуга «{row['name']}» уже снята с продажи."
+                message = f"Услуга «{row['name']}» уже снята с продажи.{note}"
             return _result(
                 True,
                 action,
@@ -449,9 +580,9 @@ def apply_command(parsed: dict) -> dict:
                 (row["id"],),
             )
         if found_type == "product":
-            message = f"Товар «{row['name']}» снят с продажи."
+            message = f"Товар «{row['name']}» снят с продажи.{note}"
         else:
-            message = f"Услуга «{row['name']}» снята с продажи."
+            message = f"Услуга «{row['name']}» снята с продажи.{note}"
         return _result(
             True,
             action,

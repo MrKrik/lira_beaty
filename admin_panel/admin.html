@@ -243,6 +243,7 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const title = v => { const s = String(v ?? '').trim(); if (!s) return s; const [first, ...rest] = s; const word = s.split(/\s+/)[0]; return word === word.toLowerCase() ? first.toUpperCase() + rest.join('') : s; };
 const state = {
   tab: 'overview', symbol: '₽', timer: null, current: null,
   orders: { status: 'all', date: '', q: '', offset: 0, total: 0, items: [] },
@@ -422,7 +423,7 @@ function renderOrders() {
       <td>#${b.id}</td>
       <td><span class="badge ${st[1]}">${esc(st[0])}</span>${b.hold_active ? '<div class="hint">бронь активна</div>' : ''}</td>
       <td>${esc(b.user_name || '—')}<div class="hint">${esc(b.username ? '@' + b.username : 'id ' + b.user_id)}</div></td>
-      <td>${esc(b.service_name || '—')}<div class="hint">${esc(b.duration || '—')} мин</div></td>
+      <td>${esc(title(b.service_name || '—'))}<div class="hint">${esc(b.duration || '—')} мин</div></td>
       <td>${esc(b.day)} ${esc(b.time)}</td>
       <td>${esc(money(b.price))}${b.promo ? `<div class="hint">промо ${esc(b.promo)}</div>` : ''}</td>
       <td class="right"><button class="ghost small" data-open="${b.id}">Открыть</button></td>
@@ -470,7 +471,7 @@ async function openOrder(id) {
       <dl class="detail">
         <dt>Клиент</dt><dd>${esc(client)}${b.username ? '<div class="hint">@' + esc(b.username) + '</div>' : ''}</dd>
         <dt>Telegram ID</dt><dd>${esc(b.user_id)}</dd>
-        <dt>Услуга</dt><dd>${esc(b.service_name || '—')} · ${esc(b.duration || '—')} мин</dd>
+        <dt>Услуга</dt><dd>${esc(title(b.service_name || '—'))} · ${esc(b.duration || '—')} мин</dd>
         <dt>Дата и время</dt><dd>${esc(b.day)} в ${esc(b.time)}</dd>
         <dt>Стоимость</dt><dd>${esc(money(b.price))}${b.service_price && b.service_price !== b.price ? ' <span class="hint">(прайс ' + esc(money(b.service_price)) + ')</span>' : ''}</dd>
         <dt>Промокод</dt><dd>${b.promo ? esc(b.promo) : '—'}</dd>
@@ -572,7 +573,7 @@ async function sendAiCommand(text) {
     let html = '🧠 <b>' + esc(
       (d.item_type_label ? d.item_type_label + ' · ' : '') + (d.action_label || d.action)
     ) + '</b>';
-    if (d.category) html += '<div class="muted">Категория: ' + esc(d.category) + '</div>';
+    if (d.category) html += '<div class="muted">Категория: ' + esc(title(d.category)) + '</div>';
     html += chatJson(d.parsed);
     if (d.can_apply) {
       html += '<div class="chat-actions">'
