@@ -87,16 +87,28 @@ async def list_bookings(m: Message):
 
 @router.message(Command("addservice"), admin_only)
 async def add_service(m: Message):
-    # /addservice 60 2500 Название услуги
-    a = (m.text or "").split(maxsplit=3)[1:]
-    if len(a) < 3 or not (a[0].isdigit() and a[1].isdigit()):
-        return await m.answer("Формат: /addservice МИНУТЫ ЦЕНА Название")
+    # /addservice 60 2500 Название услуги [--cat=категория]
+    tokens = (m.text or "").split()[1:]
+    category = "другое"
+    args = []
+    for token in tokens:
+        if token.startswith("--cat="):
+            category = token[len("--cat="):].strip().replace("_", " ") or "другое"
+        else:
+            args.append(token)
+    if len(args) < 3 or not (args[0].isdigit() and args[1].isdigit()):
+        return await m.answer(
+            "Формат: /addservice МИНУТЫ ЦЕНА Название [--cat=категория]\n"
+            "Пример: /addservice 90 2800 Маникюр --cat=ногти"
+        )
+    name = " ".join(args[2:])
+    category = category.lower()
     db.execute(
-        "insert into services(name,duration,price) values(?,?,?)",
-        (a[2], int(a[0]), int(a[1])),
+        "insert into services(name,duration,price,category) values(?,?,?,?)",
+        (name, int(args[0]), int(args[1]), category),
     )
     db.commit()
-    await m.answer("Услуга добавлена")
+    await m.answer(f"Услуга «{name}» добавлена в категорию «{category}»")
 
 
 @router.message(Command("admin"), admin_only)

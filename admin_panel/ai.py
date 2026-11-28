@@ -6,6 +6,7 @@ from aiohttp import web
 
 from ai_commands import (
     ACTION_LABELS,
+    TYPE_LABELS,
     AiError,
     apply_command,
     cancel_pending,
@@ -56,6 +57,11 @@ async def ai_parse(request: web.Request) -> web.Response:
             "parsed": parsed,
             "action": parsed["action"],
             "action_label": ACTION_LABELS.get(parsed["action"], parsed["action"]),
+            "item_type": parsed["item_type"],
+            "item_type_label": TYPE_LABELS.get(
+                parsed["item_type"], parsed["item_type"]
+            ),
+            "category": parsed["category"],
             "can_apply": parsed["action"] != "unknown" and bool(parsed.get("name")),
             "model": OLLAMA_MODEL,
         }

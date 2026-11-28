@@ -1,6 +1,6 @@
-"""AI-ассистент: разбор админских команд и изменения каталога товаров.
+"""AI-ассистент: разбор админских команд и изменения каталога.
 
-Модель возвращает строгий JSON по схеме ProductProfile. Разбор и применение
+Модель возвращает строгий JSON по схеме ListingProfile. Разбор и применение
 разделены: сначала команда показывается админу на подтверждение, и только
 после подтверждения вызывается apply_command().
 """
@@ -33,43 +33,65 @@ class AiParseError(AiError):
     """Модель вернула некорректный ответ."""
 
 
-class ProductProfile(BaseModel):
+class ListingProfile(BaseModel):
     action: Literal["publish", "delete", "update", "unknown"] = Field(
         description=(
-            "Действие с товаром: publish (выложить/продать), delete (удалить/снять), "
-            "update (изменить цену/описание), unknown (если действие непонятно)"
+            "Действие: publish (выложить/продать/добавить), delete (удалить/снять), "
+            "update (изменить цену/обновить), unknown (если действие непонятно)"
         )
     )
-    name: str = Field(description="Название товара; пустая строка, если товар не определён")
+    item_type: Literal["product", "service", "unknown"] = Field(
+        description=(
+            "Тип позиции: product (физический товар, вещь), "
+            "service (услуга, работа, сервис), unknown (если непонятно)"
+        )
+    )
+    category: str = Field(
+        description=(
+            "Категория на русском языке с маленькой буквы, например "
+            "«красота и уход»; «другое», если непонятно"
+        )
+    )
+    name: str = Field(
+        description="Название товара или услуги; пустая строка, если не определено"
+    )
     price: int = Field(description="Цена в рублях; 0, если цена не указана")
 
 
-SYSTEM_PROMPT = """Ты парсер команд. Определи действие (action), название товара (name) и цену (price).
-
-Правила для action:
-- publish: выложить, добавить, выставить, продать, создать
-- delete: удалить, убрать, снять с продажи
-- update: изменить, поменять цену, обновить, сделать скидку
-- unknown: если команда непонятна
-
-Правила для name и price:
-- name — название товара без лишних слов, в именительном падеже.
-- price — целое число рублей без пробелов и знаков валюты.
-- Если цена не указана, верни 0.
-- Если товар не назван, верни пустую строку.
+SYSTEM_PROMPT = """Ты парсер объявлений. Определи параметры из текста:
+- action:
+  * delete: если есть слова "удали", "убери", "сними с продажи" (главный приоритет!)
+  * publish: если нужно "выложить", "продать", "добавить", "разместить"
+  * update: если нужно "изменить цену", "обновить", "поменять"
+  * unknown: если действие непонятно
+- item_type: product (физический товар), service (услуга, работа), unknown
+- category: категория на русском с маленькой буквы (если не указана — определи сам, иначе "другое")
+- name: название товара или услуги
+- price: цена в рублях (число, при удалении всегда 0)
 
 Примеры:
-Текст: "Выложи наушники за 1500" -> {"action": "publish", "name": "наушники", "price": 1500}
-Текст: "Сними с продажи стол" -> {"action": "delete", "name": "стол", "price": 0}
-Текст: "Поменяй цену на клавиатуру на 3000" -> {"action": "update", "name": "клавиатура", "price": 3000}
+Текст: "Выложи крем, название Beaty за 700 рублей" -> {"action": "publish", "item_type": "product", "category": "красота и уход", "name": "крем Beaty", "price": 700}
+Текст: "Добавь услугу маникюр с покрытием за 2000" -> {"action": "publish", "item_type": "service", "category": "красота и здоровье", "name": "маникюр с покрытием", "price": 2000}
+Текст: "Удали маникюр с покрытием из категории красота и здоровье" -> {"action": "delete", "item_type": "service", "category": "красота и здоровье", "name": "маникюр с покрытием", "price": 0}
+Текст: "Сними с продажи кабель" -> {"action": "delete", "item_type": "product", "category": "электроника", "name": "кабель", "price": 0}
+Текст: "Поменяй цену на ремонт ноутбуков на 1500" -> {"action": "update", "item_type": "service", "category": "ремонт и обслуживание", "name": "ремонт ноутбуков", "price": 1500}
 """
 
 ACTION_LABELS = {
-    "publish": "Добавить / выложить товар",
-    "delete": "Снять товар с продажи",
-    "update": "Изменить цену товара",
+    "publish": "Добавить / выложить",
+    "delete": "Снять с продажи",
+    "update": "Изменить цену",
     "unknown": "Действие не распознано",
 }
+
+TYPE_LABELS = {
+    "product": "Товар",
+    "service": "Услуга",
+    "unknown": "Тип не определён",
+}
+
+# Длительность новой услуги, созданной через AI (в минутах).
+DEFAULT_SERVICE_DURATION = 60
 
 _pending: dict[str, dict] = {}
 
@@ -121,14 +143,14 @@ def parse_command(text: str, model: str | None = None) -> dict:
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": text},
             ],
-            format=ProductProfile.model_json_schema(),
+            format=ListingProfile.model_json_schema(),
             options={"temperature": 0},
         )
     except Exception as exc:
         raise _wrap_ollama_error(exc) from exc
 
     try:
-        parsed = ProductProfile.model_validate_json(response.message.content)
+        parsed = ListingProfile.model_validate_json(response.message.content)
     except (ValidationError, ValueError) as exc:
         raise AiParseError(f"Нейросеть вернула некорректный JSON: {_short_error(exc)}") from exc
     return parsed.model_dump()
@@ -161,43 +183,103 @@ def _normalize_name(name: str) -> str:
     return " ".join((name or "").split()).strip(" \t\n\"'«»")
 
 
-def _find_products(name: str) -> list:
-    """Ищет товары без учёта регистра (SQLite lower() не работает с кириллицей)."""
+def _normalize_category(category: str) -> str:
+    text = " ".join((category or "").split()).strip(" \t\n\"'«»").lower()
+    return text or "другое"
+
+
+def _find_rows(table: str, name: str) -> list:
+    """Ищет товары/услуги без учёта регистра (SQLite lower() не работает с кириллицей)."""
     target = name.casefold()
-    rows = db.execute("select * from products order by active desc, id").fetchall()
+    rows = db.execute(f"select * from {table} order by active desc, id").fetchall()
     exact = [row for row in rows if (row["name"] or "").strip().casefold() == target]
     if exact:
-        return exact
+        active = [row for row in exact if row["active"]]
+        return active or exact
     return [row for row in rows if target in (row["name"] or "").casefold()]
 
 
-def _result(ok: bool, action: str, message: str, product_id: int | None = None) -> dict:
+def _find_listings(item_type: str, name: str) -> list[tuple[str, object]]:
+    types = ["product", "service"] if item_type == "unknown" else [item_type]
+    matches = []
+    for kind in types:
+        table = "products" if kind == "product" else "services"
+        matches.extend((kind, row) for row in _find_rows(table, name))
+    return matches
+
+
+def _filter_by_category(matches: list, category: str) -> list:
+    """Категория — уточняющий признак: сужаем выбор, только если есть совпадения."""
+    if not category or category == "другое":
+        return matches
+    narrowed = [
+        (kind, row)
+        for kind, row in matches
+        if (row["category"] or "").strip().casefold() == category
+    ]
+    return narrowed or matches
+
+
+def _result(
+    ok: bool,
+    action: str,
+    message: str,
+    *,
+    item_type: str = "unknown",
+    category: str = "",
+    item_id: int | None = None,
+) -> dict:
     return {
         "ok": ok,
         "action": action,
+        "item_type": item_type,
+        "category": category,
         "message": message,
-        "product_id": product_id,
+        "item_id": item_id,
     }
 
 
+def _type_label(item_type: str) -> str:
+    return TYPE_LABELS.get(item_type, "Позиция")
+
+
+def _not_found(item_type: str, name: str) -> str:
+    if item_type == "product":
+        return f"Товар «{name}» не найден"
+    if item_type == "service":
+        return f"Услуга «{name}» не найдена"
+    return f"«{name}» не найден(а)"
+
+
 def _ambiguous(action: str, matches: list) -> dict:
-    names = ", ".join(f"«{row['name']}»" for row in matches[:5])
+    names = ", ".join(
+        f"{_type_label(kind)} «{row['name']}» ({row['category'] or 'другое'})"
+        for kind, row in matches[:5]
+    )
     return _result(
         False,
         action,
-        f"Найдено несколько товаров: {names}. Уточните название.",
+        f"Найдено несколько вариантов: {names}. Уточните название, тип или категорию.",
     )
 
 
+def _table(item_type: str) -> str:
+    return "products" if item_type == "product" else "services"
+
+
 def apply_command(parsed: dict) -> dict:
-    """Применяет подтверждённую команду к каталогу товаров."""
+    """Применяет подтверждённую команду к каталогу товаров и услуг."""
     if not isinstance(parsed, dict):
         return _result(False, "unknown", "Некорректные данные команды")
 
     action = parsed.get("action")
     if action not in ACTION_LABELS:
         action = "unknown"
+    item_type = parsed.get("item_type")
+    if item_type not in TYPE_LABELS:
+        item_type = "unknown"
     name = _normalize_name(parsed.get("name", ""))
+    category = _normalize_category(parsed.get("category", ""))
     try:
         price = int(parsed.get("price") or 0)
     except (TypeError, ValueError):
@@ -207,76 +289,176 @@ def apply_command(parsed: dict) -> dict:
         return _result(
             False,
             action,
-            "Не удалось определить действие или название товара.",
+            "Не удалось определить действие или название товара/услуги.",
+            item_type=item_type,
+            category=category,
         )
 
-    matches = _find_products(name)
+    matches = _filter_by_category(_find_listings(item_type, name), category)
     if len(matches) > 1:
         return _ambiguous(action, matches)
+    if item_type == "unknown" and len(matches) == 1:
+        item_type = matches[0][0]
 
     if action == "publish":
+        if item_type == "unknown":
+            return _result(
+                False,
+                action,
+                "Уточните, это товар или услуга.",
+                item_type=item_type,
+                category=category,
+            )
         if price <= 0:
-            return _result(False, action, "Для публикации нужна цена больше 0")
+            return _result(
+                False,
+                action,
+                "Для публикации нужна цена больше 0",
+                item_type=item_type,
+                category=category,
+            )
         if matches:
-            product = matches[0]
+            found_type, row = matches[0]
+            new_category = (
+                category if category != "другое" else (row["category"] or "другое")
+            )
             with db:
                 db.execute(
-                    "update products set price=?, active=1 where id=?",
-                    (price, product["id"]),
+                    f"update {_table(found_type)} set price=?, active=1, category=? "
+                    "where id=?",
+                    (price, new_category, row["id"]),
+                )
+            if found_type == "product":
+                message = (
+                    f"Товар «{row['name']}» снова в продаже, "
+                    f"категория «{new_category}», цена {price} {SYMBOL}."
+                )
+            else:
+                message = (
+                    f"Услуга «{row['name']}» снова доступна, "
+                    f"категория «{new_category}», цена {price} {SYMBOL}."
                 )
             return _result(
                 True,
                 action,
-                f"Товар «{product['name']}» снова в продаже, цена {price} {SYMBOL}.",
-                product["id"],
+                message,
+                item_type=found_type,
+                category=new_category,
+                item_id=row["id"],
             )
+
+        if item_type == "product":
+            with db:
+                cur = db.execute(
+                    "insert into products(name,category,price,old_price,emoji,description,sale,active) "
+                    "values(?,?,?,?,?,?,?,1)",
+                    (name, category, price, None, "🛍️", "Добавлено через AI-ассистент", None),
+                )
+            return _result(
+                True,
+                action,
+                f"Товар «{name}» добавлен в категорию «{category}»: {price} {SYMBOL}.",
+                item_type="product",
+                category=category,
+                item_id=cur.lastrowid,
+            )
+
         with db:
             cur = db.execute(
-                "insert into products(name,category,price,old_price,emoji,description,sale,active) "
-                "values(?,?,?,?,?,?,?,1)",
-                (name, "Прочее", price, None, "🛍️", "Добавлено через AI-ассистент", None),
+                "insert into services(name,duration,price,category,active) "
+                "values(?,?,?,?,1)",
+                (name, DEFAULT_SERVICE_DURATION, price, category),
             )
         return _result(
             True,
             action,
-            f"Товар «{name}» добавлен в каталог: {price} {SYMBOL}.",
-            cur.lastrowid,
+            f"Услуга «{name}» добавлена в категорию «{category}»: "
+            f"{price} {SYMBOL} ({DEFAULT_SERVICE_DURATION} мин).",
+            item_type="service",
+            category=category,
+            item_id=cur.lastrowid,
         )
 
     if action == "update":
         if price <= 0:
-            return _result(False, action, "Для изменения цены нужно значение больше 0")
+            return _result(
+                False,
+                action,
+                "Для изменения цены нужно значение больше 0",
+                item_type=item_type,
+                category=category,
+            )
         if not matches:
-            return _result(False, action, f"Товар «{name}» не найден")
-        product = matches[0]
-        old_price = product["price"]
+            return _result(
+                False,
+                action,
+                _not_found(item_type, name),
+                item_type=item_type,
+                category=category,
+            )
+        found_type, row = matches[0]
+        old_price = row["price"]
+        old_category = row["category"] or "другое"
+        new_category = category if category != "другое" else old_category
         with db:
-            db.execute("update products set price=? where id=?", (price, product["id"]))
+            db.execute(
+                f"update {_table(found_type)} set price=?, category=? where id=?",
+                (price, new_category, row["id"]),
+            )
+        message = (
+            f"Цена {_type_label(found_type).lower()} «{row['name']}» изменена: "
+            f"{old_price} → {price} {SYMBOL}."
+        )
+        if new_category != old_category:
+            message += f" Категория: «{old_category}» → «{new_category}»."
         return _result(
             True,
             action,
-            f"Цена товара «{product['name']}» изменена: {old_price} → {price} {SYMBOL}.",
-            product["id"],
+            message,
+            item_type=found_type,
+            category=new_category,
+            item_id=row["id"],
         )
 
     if action == "delete":
         if not matches:
-            return _result(False, action, f"Товар «{name}» не найден")
-        product = matches[0]
-        if not product["active"]:
+            return _result(
+                False,
+                action,
+                _not_found(item_type, name),
+                item_type=item_type,
+                category=category,
+            )
+        found_type, row = matches[0]
+        if not row["active"]:
+            if found_type == "product":
+                message = f"Товар «{row['name']}» уже снят с продажи."
+            else:
+                message = f"Услуга «{row['name']}» уже снята с продажи."
             return _result(
                 True,
                 action,
-                f"Товар «{product['name']}» уже снят с продажи.",
-                product["id"],
+                message,
+                item_type=found_type,
+                category=row["category"] or "другое",
+                item_id=row["id"],
             )
         with db:
-            db.execute("update products set active=0 where id=?", (product["id"],))
+            db.execute(
+                f"update {_table(found_type)} set active=0 where id=?",
+                (row["id"],),
+            )
+        if found_type == "product":
+            message = f"Товар «{row['name']}» снят с продажи."
+        else:
+            message = f"Услуга «{row['name']}» снята с продажи."
         return _result(
             True,
             action,
-            f"Товар «{product['name']}» снят с продажи.",
-            product["id"],
+            message,
+            item_type=found_type,
+            category=row["category"] or "другое",
+            item_id=row["id"],
         )
 
     return _result(False, action, "Неизвестное действие")

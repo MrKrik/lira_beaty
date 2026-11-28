@@ -1,4 +1,4 @@
-"""Каталог услуг и свободные слоты."""
+"""Каталог услуг и товаров, категории и свободные слоты."""
 
 from datetime import date, timedelta
 
@@ -10,22 +10,69 @@ from config import DAYS_AHEAD, SALON, SYMBOL
 from database import db
 
 
-async def api_services(_):
-    rows = [dict(r) for r in db.execute("select * from services order by id")]
+def _categories(rows: list, key: str = "category") -> list[dict]:
+    """Считает позиции по категориям для фильтров и группировки."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        name = (row[key] or "другое").strip() or "другое"
+        counts[name] = counts.get(name, 0) + 1
+    return [
+        {"name": name, "count": counts[name]}
+        for name in sorted(counts, key=str.casefold)
+    ]
+
+
+def _filter_category(rows: list, value: str | None, key: str = "category") -> list:
+    if not value:
+        return rows
+    target = value.strip().casefold()
+    return [row for row in rows if (row[key] or "другое").casefold() == target]
+
+
+async def api_services(req):
+    rows = [
+        dict(r)
+        for r in db.execute(
+            "select id, name, duration, price, category from services "
+            "where active=1 order by category, id"
+        )
+    ]
+    categories = _categories(rows)
+    rows = _filter_category(rows, req.query.get("category"))
     return web.json_response(
-        {"salon": SALON, "symbol": SYMBOL, "days": DAYS_AHEAD, "services": rows}
+        {
+            "salon": SALON,
+            "symbol": SYMBOL,
+            "days": DAYS_AHEAD,
+            "services": rows,
+            "categories": categories,
+        }
     )
 
 
-async def api_products(_):
+async def api_products(req):
     rows = [
         dict(r)
         for r in db.execute(
             "select id, name, category as cat, price, old_price as old, emoji, "
-            "description as desc, sale from products where active=1 order by id"
+            "description as desc, sale from products where active=1 "
+            "order by category, id"
         )
     ]
-    return web.json_response({"products": rows})
+    categories = _categories(rows, key="cat")
+    rows = _filter_category(rows, req.query.get("category"), key="cat")
+    return web.json_response({"products": rows, "categories": categories})
+
+
+async def api_categories(_):
+    """Категории товаров и услуг с количеством активных позиций."""
+    products = _categories(
+        [dict(r) for r in db.execute("select category from products where active=1")]
+    )
+    services = _categories(
+        [dict(r) for r in db.execute("select category from services where active=1")]
+    )
+    return web.json_response({"products": products, "services": services})
 
 
 async def api_slots(req):
@@ -37,7 +84,7 @@ async def api_slots(req):
         except ValueError:
             return err("Услуга не найдена")
         service = db.execute(
-            "select duration from services where id=?", (service_id,)
+            "select duration from services where id=? and active=1", (service_id,)
         ).fetchone()
         if not service:
             return err("Услуга не найдена")
@@ -53,7 +100,7 @@ async def api_availability(req):
     except ValueError:
         return err("Услуга не найдена")
     service = db.execute(
-        "select duration from services where id=?", (service_id,)
+        "select duration from services where id=? and active=1", (service_id,)
     ).fetchone()
     if not service:
         return err("Услуга не найдена")

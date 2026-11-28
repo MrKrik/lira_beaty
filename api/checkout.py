@@ -42,7 +42,9 @@ async def api_promo(req):
         return err("Некорректный JSON")
     if not isinstance(b, dict):
         return err("Некорректный JSON")
-    svc = db.execute("select * from services where id=?", (b.get("service_id"),)).fetchone()
+    svc = db.execute(
+        "select * from services where id=? and active=1", (b.get("service_id"),)
+    ).fetchone()
     if not svc:
         return err("Услуга не найдена")
     price, code, e = apply_promo(b.get("code"), svc["price"])
@@ -61,7 +63,9 @@ async def api_book(req):
     user = verify_init_data(b.get("initData", ""))
     if not user:
         return err("Откройте приложение из Telegram", 401)
-    svc = db.execute("select * from services where id=?", (b.get("service_id"),)).fetchone()
+    svc = db.execute(
+        "select * from services where id=? and active=1", (b.get("service_id"),)
+    ).fetchone()
     if not svc:
         return err("Услуга не найдена")
     day, tm = b.get("date", ""), b.get("time", "")
@@ -98,7 +102,9 @@ async def api_test_booking(req):
     user = verify_init_data(b.get("initData", ""))
     if not user:
         return err("Откройте приложение из Telegram", 401)
-    svc = db.execute("select * from services where id=?", (b.get("service_id"),)).fetchone()
+    svc = db.execute(
+        "select * from services where id=? and active=1", (b.get("service_id"),)
+    ).fetchone()
     if not svc:
         return err("Услуга не найдена")
     day, tm = b.get("date", ""), b.get("time", "")

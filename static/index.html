@@ -43,7 +43,7 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#fffefaed;backdrop-filter:
 </section>
 <section id="shop" class="hidden">
  <div class="section-head"><h2>Товары</h2><small>Подборка студии</small></div>
- <div class="pills" id="filters"><button class="pill active" data-cat="Все">Все</button><button class="pill" data-cat="Уход">Уход</button><button class="pill" data-cat="Волосы">Волосы</button><button class="pill" data-cat="Тело">Тело</button><button class="pill" data-cat="Аксессуары">Аксессуары</button></div>
+ <div class="pills" id="filters"><button class="pill active" data-cat="Все">Все</button></div>
  <div class="grid" id="products"></div>
 </section>
 <section id="cart" class="hidden"><div class="section-head"><h2>Корзина</h2><small id="cartCount">0 товаров</small></div><div class="panel" id="cartItems">Корзина пока пуста</div><div class="panel total"><span>Итого</span><span id="cartTotal">0 ₽</span></div><p class="notice">Тестовая покупка не списывает оплату, но сохранится в истории клиента.</p><button class="primary" id="testPurchase">Создать тестовую покупку</button><p id="cartMsg" class="muted"></p></section>
@@ -61,6 +61,7 @@ const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
 const $=s=>document.querySelector(s), money=n=>Number(n).toLocaleString('ru-RU')+' ₽', escapeHtml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let products=[],cart={},CFG=null,S={svc:null,day:null,time:null};
 function renderProducts(cat='Все'){$('#products').innerHTML=products.filter(p=>cat==='Все'||p.cat===cat).map(p=>`<article class="product"><div class="visual">${p.sale?`<span class="tag-sale">${p.sale}</span>`:''}<span>${p.emoji}</span></div><div class="pbody"><div class="pname">${p.name}</div><div class="desc">${p.desc}</div><div class="buyrow"><div class="price">${money(p.price)} ${p.old?`<small class="muted"><s>${money(p.old)}</s></small>`:''}</div><button class="add" data-add="${p.id}" aria-label="Добавить ${p.name}">+</button></div></div></article>`).join('')}
+function renderProductFilters(categories){let names=(categories||[]).map(c=>c.name).filter(Boolean);if(!names.length)names=[...new Set(products.map(p=>p.cat).filter(Boolean))];const all=['Все',...names];$('#filters').innerHTML=all.map((name,i)=>`<button class="pill${i?'':' active'}" data-cat="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join('')}
 function renderCart(){let items=Object.entries(cart).filter(([,q])=>q>0);$('#cartCount').textContent=items.reduce((a,[,q])=>a+q,0)+' товаров';$('#navCount').textContent=items.length?'('+items.reduce((a,[,q])=>a+q,0)+')':'';$('#cartItems').innerHTML=items.length?items.map(([id,q])=>{let p=products.find(x=>x.id==id);return `<div class="service"><span>${escapeHtml(p.name)}<small>${money(p.price)} × ${q}</small></span><span><button class="pill" data-dec="${id}">−</button> ${q} <button class="pill" data-inc="${id}">+</button></span></div>`}).join(''):'Корзина пока пуста';$('#cartTotal').textContent=money(items.reduce((a,[id,q])=>a+products.find(p=>p.id==id).price*q,0));$('#testPurchase').disabled=!items.length}
 document.addEventListener('click',e=>{let a=e.target.closest('[data-add]');if(a){let id=a.dataset.add;cart[id]=(cart[id]||0)+1;renderCart();a.textContent='✓';setTimeout(()=>a.textContent='+',700)}let inc=e.target.closest('[data-inc]'),dec=e.target.closest('[data-dec]');if(inc){cart[inc.dataset.inc]=(cart[inc.dataset.inc]||0)+1;renderCart()}if(dec){cart[dec.dataset.dec]=Math.max(0,(cart[dec.dataset.dec]||0)-1);renderCart()}});
 $('#filters').onclick=e=>{let b=e.target.closest('[data-cat]');if(!b)return;document.querySelectorAll('.pill[data-cat]').forEach(x=>x.classList.toggle('active',x===b));renderProducts(b.dataset.cat)};
@@ -127,11 +128,12 @@ $('#times').onclick=e=>{let b=e.target.closest('[data-time]');if(b){S.time=b.dat
 async function init(){
  try{
   CFG=await api('/api/services');
-  $('#serviceList').innerHTML=CFG.services.map(s=>`<button class="service" data-service="${s.id}"><span>${s.name}<small>${s.duration} минут</small></span><b>${money(s.price)}</b></button>`).join('');
+  $('#serviceList').innerHTML=CFG.services.map(s=>`<button class="service" data-service="${s.id}"><span>${s.name}<small>${s.duration} минут${s.category?' · '+escapeHtml(s.category):''}</small></span><b>${money(s.price)}</b></button>`).join('');
  }catch(e){$('#serviceList').textContent='Не удалось загрузить услуги: '+e.message}
  try{
   const data=await api('/api/products');
   products=data.products;
+  renderProductFilters(data.categories);
   renderProducts();
   renderCart();
  }catch(e){$('#products').textContent='Не удалось загрузить товары: '+e.message}

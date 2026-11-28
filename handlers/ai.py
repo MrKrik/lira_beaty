@@ -13,6 +13,7 @@ from aiogram.types import (
 
 from ai_commands import (
     ACTION_LABELS,
+    TYPE_LABELS,
     AiError,
     apply_command,
     cancel_pending,
@@ -70,6 +71,8 @@ async def ai_text(m: Message):
         parsed, source="telegram", user_id=m.from_user.id, text=text
     )
     label = ACTION_LABELS.get(parsed["action"], parsed["action"])
+    type_label = TYPE_LABELS.get(parsed["item_type"], parsed["item_type"])
+    category = parsed.get("category") or "другое"
 
     if parsed["action"] == "unknown" or not parsed.get("name"):
         cancel_pending(pending_id)
@@ -82,6 +85,8 @@ async def ai_text(m: Message):
     await m.answer(
         "🧠 <b>Разобрано нейросетью</b>\n"
         f"{_parsed_block(parsed)}\n"
+        f"Тип: <b>{html.escape(type_label)}</b> · "
+        f"категория: <b>{html.escape(category)}</b>\n"
         f"Действие: <b>{html.escape(label)}</b>\n\n"
         "Подтвердить изменение каталога?",
         reply_markup=_keyboard(pending_id),

@@ -205,11 +205,12 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 
     <section id="tab-ai" class="hidden">
       <div class="panel">
-        <div class="panel-head"><h2>AI-ассистент</h2><span class="muted" id="aiModel">товары: добавить · изменить · снять</span></div>
+        <div class="panel-head"><h2>AI-ассистент</h2><span class="muted" id="aiModel">товары и услуги: добавить · изменить · снять</span></div>
         <div class="chat" id="chat">
           <div class="chat-msg bot">
-            Напишите команду, например: <b>«Выложи кабель за 500 рублей»</b>.<br>
-            Нейросеть вернёт JSON, а изменение применится только после подтверждения.
+            Напишите команду, например: <b>«Выложи крем Beaty за 700 рублей»</b>
+            или <b>«Добавь услугу маникюр с покрытием за 2000»</b>.<br>
+            Нейросеть вернёт JSON с типом и категорией, а изменение применится только после подтверждения.
           </div>
         </div>
         <form class="chat-form" id="chatForm">
@@ -568,7 +569,11 @@ async function sendAiCommand(text) {
     if (d.model) {
       $('#chatHint').textContent = 'Модель: ' + d.model + ' · изменение применяется только после подтверждения';
     }
-    let html = '🧠 <b>' + esc(d.action_label || d.action) + '</b>' + chatJson(d.parsed);
+    let html = '🧠 <b>' + esc(
+      (d.item_type_label ? d.item_type_label + ' · ' : '') + (d.action_label || d.action)
+    ) + '</b>';
+    if (d.category) html += '<div class="muted">Категория: ' + esc(d.category) + '</div>';
+    html += chatJson(d.parsed);
     if (d.can_apply) {
       html += '<div class="chat-actions">'
         + '<button class="primary" data-ai-confirm="' + esc(d.id) + '">Подтвердить</button>'

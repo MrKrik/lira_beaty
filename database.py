@@ -8,7 +8,14 @@ db = sqlite3.connect(DB_PATH)
 db.row_factory = sqlite3.Row
 
 SCHEMA = """
-create table if not exists services(id integer primary key, name text, duration int, price int);
+create table if not exists services(
+    id integer primary key,
+    name text not null,
+    duration int not null default 60,
+    price int not null default 0,
+    category text not null default 'другое',
+    active int not null default 1
+);
 create table if not exists users(
     id integer primary key,
     first_name text not null default '',
@@ -41,13 +48,21 @@ create index if not exists product_order_items_order
     on product_order_items(order_id);
 """
 
+# Индексы по категориям: ускоряют выдачу каталога и группировку.
+INDEXES = """
+create index if not exists idx_products_category on products(category);
+create index if not exists idx_products_active_category on products(active, category);
+create index if not exists idx_services_category on services(category);
+create index if not exists idx_services_active_category on services(active, category);
+"""
+
 SEED_SERVICES = [
-    ("Женская стрижка", 60, 2500),
-    ("Окрашивание", 150, 6500),
-    ("Маникюр + покрытие", 90, 2800),
-    ("Педикюр", 90, 3200),
-    ("Уход за лицом", 60, 3500),
-    ("Укладка", 45, 1800),
+    ("Женская стрижка", 60, 2500, "волосы"),
+    ("Окрашивание", 150, 6500, "волосы"),
+    ("Маникюр + покрытие", 90, 2800, "ногти"),
+    ("Педикюр", 90, 3200, "ногти"),
+    ("Уход за лицом", 60, 3500, "лицо"),
+    ("Укладка", 45, 1800, "волосы"),
 ]
 
 SEED_PRODUCTS = [
@@ -59,13 +74,47 @@ SEED_PRODUCTS = [
     (6, "Массажная щётка", "Аксессуары", 690, None, "🪮", "Нежный массаж кожи головы", None),
 ]
 
+SERVICE_CATEGORIES = {
+    name: category for name, _, _, category in SEED_SERVICES
+}
+
+
+def _columns(table: str) -> set[str]:
+    return {row["name"] for row in db.execute(f"pragma table_info({table})")}
+
+
+def _migrate_services() -> None:
+    """Добавляет категории и активность в старые базы без этих колонок."""
+    columns = _columns("services")
+    added_category = "category" not in columns
+    if added_category:
+        db.execute(
+            "alter table services add column category text not null default 'другое'"
+        )
+    if "active" not in columns:
+        db.execute(
+            "alter table services add column active int not null default 1"
+        )
+    if added_category:
+        # Заполняем категории только при первом добавлении колонки,
+        # чтобы не перезаписывать выбор админа при каждом запуске.
+        for name, category in SERVICE_CATEGORIES.items():
+            db.execute(
+                "update services set category=? where name=? and "
+                "(category is null or category='' or category='другое')",
+                (category, name),
+            )
+    db.commit()
+
 
 def init_db() -> None:
-    """Создаёт таблицы и заполняет каталоги при первом запуске."""
+    """Создаёт таблицы, индексы и заполняет каталоги при первом запуске."""
     db.executescript(SCHEMA)
+    _migrate_services()
+    db.executescript(INDEXES)
     if not db.execute("select 1 from services").fetchone():
         db.executemany(
-            "insert into services(name,duration,price) values(?,?,?)",
+            "insert into services(name,duration,price,category) values(?,?,?,?)",
             SEED_SERVICES,
         )
     if not db.execute("select 1 from products").fetchone():

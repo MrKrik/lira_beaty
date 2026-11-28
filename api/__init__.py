@@ -4,7 +4,13 @@ from pathlib import Path
 
 from aiohttp import web
 
-from api.catalog import api_availability, api_products, api_services, api_slots
+from api.catalog import (
+    api_availability,
+    api_categories,
+    api_products,
+    api_services,
+    api_slots,
+)
 from api.checkout import api_book, api_promo, api_test_booking
 from api.middleware import cors_middleware
 from api.orders import api_test_purchase
@@ -30,6 +36,7 @@ def create_app(bot, static_dir: Path) -> web.Application:
             web.get("/", index),
             web.get("/api/services", api_services),
             web.get("/api/products", api_products),
+            web.get("/api/categories", api_categories),
             web.get("/api/availability", api_availability),
             web.get("/api/slots", api_slots),
             web.get("/api/profile", api_profile),

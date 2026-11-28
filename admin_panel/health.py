@@ -74,7 +74,7 @@ async def collect_health(bot: Bot) -> dict:
 
     try:
         services = db.execute(
-            "select count(*) from services where price > 0"
+            "select count(*) from services where price > 0 and active=1"
         ).fetchone()[0]
         checks.append(
             _check("catalog", "Каталог услуг", services > 0, f"Услуг с ценой: {services}")

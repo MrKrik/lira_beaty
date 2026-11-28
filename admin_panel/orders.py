@@ -63,8 +63,11 @@ async def overview(_: web.Request) -> web.Response:
         (today,),
     ).fetchone()[0]
     counts = {
-        name: db.execute(f"select count(*) from {name}").fetchone()[0]
-        for name in ("services", "users", "promos")
+        "services": db.execute(
+            "select count(*) from services where active=1"
+        ).fetchone()[0],
+        "users": db.execute("select count(*) from users").fetchone()[0],
+        "promos": db.execute("select count(*) from promos").fetchone()[0],
     }
     active_promos = db.execute(
         "select count(*) from promos where active=1"

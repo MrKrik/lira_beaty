@@ -66,13 +66,17 @@ class TestActionsTests(unittest.TestCase):
         database = memory_database()
         database.executescript(
             """
-            create table services(id integer primary key, name text, duration int, price int);
+            create table services(
+                id integer primary key, name text, duration int, price int,
+                category text not null default 'другое', active int not null default 1
+            );
             create table bookings(
                 id integer primary key autoincrement, user_id int, user_name text,
                 service_id int, day text, time text, price int, promo text,
                 status text, created real, charge_id text
             );
-            insert into services values(7, 'Маникюр', 90, 2800);
+            insert into services(id,name,duration,price,category,active)
+                values(7, 'Маникюр', 90, 2800, 'ногти', 1);
             """
         )
         request = JsonRequest(
