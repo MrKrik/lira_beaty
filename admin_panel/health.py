@@ -10,6 +10,7 @@ from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
 
+from ai_commands import check_ollama
 from booking import amount, free_slots
 from config import (
     API_BASE_URL,
@@ -158,6 +159,19 @@ async def collect_health(bot: Bot) -> dict:
         )
     except Exception as exc:
         checks.append(_check("schedule", "Расписание", False, _short_error(exc)))
+
+    try:
+        ollama_status = await asyncio.to_thread(check_ollama)
+    except Exception as exc:
+        ollama_status = {"ok": False, "detail": _short_error(exc)}
+    checks.append(
+        _check(
+            "ollama",
+            "AI-ассистент (Ollama)",
+            ollama_status["ok"],
+            ollama_status["detail"],
+        )
+    )
 
     return {
         "ok": all(c["ok"] for c in checks),
