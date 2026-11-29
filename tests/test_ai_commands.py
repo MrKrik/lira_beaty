@@ -164,6 +164,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(row["price"], 1500)
         self.assertEqual(row["category"], "красота и уход")
         self.assertEqual(row["active"], 1)
+        self.assertEqual(row["description"], "")
 
     def test_publish_creates_service_with_category(self):
         result = ai_commands.apply_command(

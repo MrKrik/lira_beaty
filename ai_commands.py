@@ -474,7 +474,7 @@ def apply_command(parsed: dict) -> dict:
                 cur = db.execute(
                     "insert into products(name,category,price,old_price,emoji,description,sale,active) "
                     "values(?,?,?,?,?,?,?,1)",
-                    (name, category, price, None, "🛍️", "Добавлено через AI-ассистент", None),
+                    (name, category, price, None, "🛍️", "", None),
                 )
             return _result(
                 True,

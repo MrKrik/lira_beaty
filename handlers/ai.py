@@ -82,7 +82,8 @@ async def ai_text(m: Message):
         return await m.answer(
             "🧠 <b>Разобрано нейросетью</b>\n"
             f"{_parsed_block(parsed)}\n"
-            "Действие не распознано — изменения не применены."
+            "Действие не распознано — изменения не применены.",
+            parse_mode="HTML",
         )
 
     await m.answer(
@@ -93,6 +94,7 @@ async def ai_text(m: Message):
         f"Действие: <b>{html.escape(label)}</b>\n\n"
         "Подтвердить изменение каталога?",
         reply_markup=_keyboard(pending_id),
+        parse_mode="HTML",
     )
 
 
@@ -122,6 +124,7 @@ async def ai_decision(cq: CallbackQuery):
             await cq.message.edit_text(
                 f"❌ Действие отменено.\n{parsed_block}",
                 reply_markup=None,
+                parse_mode="HTML",
             )
         return await cq.answer("Отменено")
 
@@ -136,6 +139,7 @@ async def ai_decision(cq: CallbackQuery):
             await cq.message.edit_text(
                 f"⚠️ Не удалось применить команду: {html.escape(str(exc))}\n\n{parsed_block}",
                 reply_markup=None,
+                parse_mode="HTML",
             )
         return await cq.answer("Ошибка применения", show_alert=True)
     prefix = "✅" if result["ok"] else "⚠️"
@@ -143,6 +147,7 @@ async def ai_decision(cq: CallbackQuery):
         await cq.message.edit_text(
             f"{prefix} {html.escape(result['message'])}\n\n{parsed_block}",
             reply_markup=None,
+            parse_mode="HTML",
         )
     await cq.answer(
         "Готово" if result["ok"] else "Не применено",
