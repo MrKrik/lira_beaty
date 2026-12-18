@@ -40,6 +40,8 @@ DB_PATH = os.getenv("DB_PATH", "salon.db")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_SECRET = os.getenv("ADMIN_SECRET", "").strip() or TOKEN
 ADMIN_SESSION_TTL = int(os.getenv("ADMIN_SESSION_TTL", "43200"))
+# Порт отдельного запуска админ-панели (python admin_server.py).
+ADMIN_PORT = int(os.getenv("ADMIN_PORT", str(PORT + 1)))
 
 # AI-ассистент (Ollama). Пустой OLLAMA_HOST — http://localhost:11434.
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b").strip() or "qwen2.5:1.5b"

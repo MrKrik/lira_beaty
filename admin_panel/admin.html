@@ -21,8 +21,9 @@ button{font:inherit;cursor:pointer}
 .ghost{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:8px 13px;font-size:13px}
 .ghost:hover{border-color:var(--accent);color:var(--accent)}
 .ghost.small{padding:5px 10px;font-size:12px}
-input{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);width:100%}
-input:focus{outline:2px solid #815b5033;border-color:var(--accent)}
+input,select,textarea{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);width:100%}
+textarea{resize:vertical;min-height:74px}
+input:focus,select:focus,textarea:focus{outline:2px solid #815b5033;border-color:var(--accent)}
 code{background:var(--soft);border-radius:5px;padding:1px 5px;font-size:12px}
 
 /* login */
@@ -114,6 +115,51 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 .chat-form .primary{white-space:nowrap}
 @media(max-width:560px){.chat-form{flex-direction:column}.chat-form .primary{width:100%}}
 
+/* products */
+.product-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.product-card{display:flex;flex-direction:column;gap:8px;text-align:left;background:#fff;border:1px solid var(--line);border-radius:16px;padding:15px;font:inherit;color:inherit;cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .15s}
+.product-card:hover{border-color:var(--accent);box-shadow:var(--shadow);transform:translateY(-1px)}
+.product-card.inactive{opacity:.62;background:#fbf7f3}
+.product-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.product-emoji{font-size:28px;line-height:1}
+.product-name{font-weight:700;font-size:14px;line-height:1.35}
+.product-desc{font-size:12px;color:var(--muted);min-height:18px}
+.product-price{font-weight:800;font-size:16px;color:var(--accent)}
+.product-old{text-decoration:line-through;color:var(--muted);font-weight:500;font-size:12px;margin-left:6px}
+.product-tags{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.product-empty{grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)}
+
+/* calendar */
+.cal-nav{display:flex;gap:6px;flex-wrap:wrap}
+.cal-legend{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:12px}
+.cal-scroll{overflow-x:auto}
+.cal-weekdays,.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(96px,1fr));gap:6px;min-width:700px}
+.cal-weekdays{margin-bottom:6px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:1px;text-align:center}
+.cal-cell{min-height:108px;border:1px solid var(--line);border-radius:12px;background:#fdfaf8;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.cal-cell.other{opacity:.45;background:#fbf7f3}
+.cal-cell.today{border-color:var(--accent);box-shadow:0 0 0 2px #815b5022}
+.cal-daynum{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:800;color:var(--muted)}
+.cal-cell.today .cal-daynum{color:var(--accent)}
+.cal-day-btn{border:0;background:none;padding:1px 6px;margin-left:-5px;border-radius:6px;font:inherit;color:inherit;cursor:pointer;line-height:1.5;text-decoration:underline dotted #cdbfb8;text-underline-offset:2px}
+.cal-day-btn:hover{background:var(--accent);color:#fff;text-decoration:none}
+.cal-day-count{font-size:10px;font-weight:700;background:var(--soft);color:var(--muted);border-radius:20px;padding:1px 6px}
+.cal-booking{display:block;width:100%;text-align:left;border:0;border-radius:7px;padding:4px 6px;font:600 11px/1.3 Manrope,sans-serif;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--soft);color:var(--ink)}
+.cal-booking:hover{filter:brightness(.96)}
+.cal-booking b{font-weight:800}
+.cal-booking.paid{background:#e4efe8;color:var(--green)}
+.cal-booking.pending{background:#f7ecd8;color:var(--amber)}
+.cal-booking.cancelled{background:#f6e3e1;color:var(--red);text-decoration:line-through}
+.cal-booking.test{background:#efeae6;color:var(--muted);border:1px dashed #cdbfb8}
+
+/* forms in modal */
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field.full{grid-column:1/-1}
+.field label{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);font-weight:700}
+.field .hint{font-size:12px}
+@media(max-width:560px){.form-grid{grid-template-columns:1fr}}
+.modal-actions .primary[disabled]{opacity:.6;cursor:wait}
+
 /* modal */
 .modal{position:fixed;inset:0;z-index:20;background:#29232266;display:grid;place-items:center;padding:18px;overflow:auto}
 .modal-card{width:min(560px,100%);background:#fff;border-radius:20px;box-shadow:0 24px 60px #29232233;padding:22px;max-height:92vh;overflow:auto}
@@ -150,6 +196,8 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
     <nav class="tabs">
       <button data-tab="overview" class="active">Обзор</button>
       <button data-tab="orders">Заказы</button>
+      <button data-tab="calendar">Календарь</button>
+      <button data-tab="products">Товары</button>
       <button data-tab="ai">Ассистент</button>
       <button data-tab="health">Проверка</button>
     </nav>
@@ -203,6 +251,43 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
       </div>
     </section>
 
+    <section id="tab-calendar" class="hidden">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2 id="calTitle">Календарь записей</h2><span class="muted" id="calMeta"></span></div>
+          <div class="cal-nav">
+            <button class="ghost small" id="calPrev" type="button">← Пред.</button>
+            <button class="ghost small" id="calToday" type="button">Текущий месяц</button>
+            <button class="ghost small" id="calNext" type="button">След. →</button>
+          </div>
+        </div>
+        <div class="cal-legend">
+          <span class="badge ok">Оплачено</span>
+          <span class="badge warn">Ожидает</span>
+          <span class="badge bad">Отменено</span>
+          <span class="badge">Тестовая</span>
+          <span class="muted">Нажмите на число, чтобы добавить запись, или на запись — чтобы изменить дату, время, услугу, клиента или стоимость.</span>
+        </div>
+        <div class="cal-scroll">
+          <div class="cal-weekdays"><div>Пн</div><div>Вт</div><div>Ср</div><div>Чт</div><div>Пт</div><div>Сб</div><div>Вс</div></div>
+          <div class="cal-grid" id="calGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-products" class="hidden">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>Товары</h2><span class="muted" id="productsMeta"></span></div>
+          <div class="filters" style="margin:0">
+            <input type="search" id="productQuery" placeholder="Поиск по названию или категории" style="width:240px" aria-label="Поиск товаров">
+            <button class="primary" id="addProduct" type="button">Добавить товар</button>
+          </div>
+        </div>
+        <div class="product-grid" id="productGrid"></div>
+      </div>
+    </section>
+
     <section id="tab-ai" class="hidden">
       <div class="panel">
         <div class="panel-head"><h2>AI-ассистент</h2><span class="muted" id="aiModel">товары и услуги: добавить · изменить · снять</span></div>
@@ -244,9 +329,14 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const title = v => { const s = String(v ?? '').trim(); if (!s) return s; const [first, ...rest] = s; const word = s.split(/\s+/)[0]; return word === word.toLowerCase() ? first.toUpperCase() + rest.join('') : s; };
+const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const monthKey = d => isoDay(d).slice(0, 7);
 const state = {
   tab: 'overview', symbol: '₽', timer: null, current: null,
   orders: { status: 'all', date: '', q: '', offset: 0, total: 0, items: [] },
+  products: [], productQuery: '', editingProduct: null,
+  calendar: { month: monthKey(new Date()), items: [], meta: null },
+  bookingServices: [],
 };
 const statusMap = {
   paid: ['Оплачено', 'ok'],
@@ -256,6 +346,15 @@ const statusMap = {
 };
 const money = n => Number(n || 0).toLocaleString('ru-RU') + ' ' + state.symbol;
 const dt = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU') : '—';
+const parsePrice = (raw, label, required) => {
+  const s = String(raw ?? '').trim();
+  if (s === '') {
+    if (required) throw new Error('Укажите ' + label);
+    return null;
+  }
+  if (!/^\d+$/.test(s)) throw new Error('Поле «' + label + '»: целое число от 0');
+  return Number(s);
+};
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -313,6 +412,8 @@ function switchTab(tab) {
 function loadCurrent() {
   if (state.tab === 'overview') return loadOverview();
   if (state.tab === 'orders') return loadOrders(true);
+  if (state.tab === 'calendar') return loadCalendar();
+  if (state.tab === 'products') return loadProducts();
   if (state.tab === 'health') return loadHealth();
   if (state.tab === 'ai') return setTimeout(() => $('#chatInput')?.focus(), 30);
 }
@@ -356,6 +457,7 @@ async function loadOverview() {
       ['Предстоящие записи', d.today.upcoming, 'оплаченные, начиная с сегодня', ''],
       ['Клиенты', d.counts.users, 'в базе', ''],
       ['Услуги', d.counts.services, 'в каталоге', ''],
+      ['Товары', d.counts.products, 'в каталоге', ''],
       ['Промокоды', d.counts.active_promos, 'активных из ' + d.counts.promos, ''],
       ['Всего записей', d.bookings.total, d.bookings.paid + ' оплачено · ' + d.bookings.cancelled + ' отменено', ''],
     ];
@@ -481,6 +583,7 @@ async function openOrder(id) {
         <dt>Платёж</dt><dd>${b.charge_id ? esc(b.charge_id) : '—'}</dd>
       </dl>
       <div class="modal-actions">
+        <button class="ghost" data-edit-booking="${b.id}">Редактировать</button>
         ${b.can_cancel ? `<button class="danger" data-cancel="${b.id}">Отменить запись</button>` : ''}
         <button class="ghost" data-close="1">Закрыть</button>
       </div>`;
@@ -491,10 +594,13 @@ async function openOrder(id) {
 function closeModal() {
   $('#modal').classList.add('hidden');
   state.current = null;
+  state.editingProduct = null;
 }
 
 $('#modal').onclick = async e => {
   if (e.target.id === 'modal' || e.target.closest('[data-close]')) return closeModal();
+  const editBtn = e.target.closest('[data-edit-booking]');
+  if (editBtn) return openBookingEdit(editBtn.dataset.editBooking);
   const btn = e.target.closest('[data-cancel]');
   if (!btn) return;
   const id = btn.dataset.cancel;
@@ -507,6 +613,327 @@ $('#modal').onclick = async e => {
     if (state.tab === 'overview') loadOverview();
   } catch (error) { toast(error.message); }
 };
+
+/* ── products ── */
+async function loadProducts() {
+  try {
+    const d = await api('/admin/api/products');
+    state.products = d.items || [];
+    renderProducts();
+  } catch (error) { handleError(error); }
+}
+
+function renderProducts() {
+  const q = state.productQuery.trim().toLowerCase();
+  const list = state.products.filter(p =>
+    !q || String(p.name || '').toLowerCase().includes(q) || String(p.category || '').toLowerCase().includes(q)
+  );
+  const active = state.products.filter(p => p.active).length;
+  $('#productsMeta').textContent = 'Всего: ' + state.products.length + ' · в каталоге: ' + active + (q ? ' · найдено: ' + list.length : '');
+  $('#productGrid').innerHTML = list.length ? list.map(p => {
+    const old = p.old_price ? `<span class="product-old">${esc(money(p.old_price))}</span>` : '';
+    const sale = p.sale ? `<span class="badge ok">${esc(p.sale)}</span>` : '';
+    const hidden = p.active ? '' : '<span class="badge bad">скрыт</span>';
+    return `<button type="button" class="product-card ${p.active ? '' : 'inactive'}" data-product="${p.id}">
+      <div class="product-top">
+        <div class="product-emoji">${esc(p.emoji || '🛍️')}</div>
+        <div class="product-tags">${sale}${hidden}</div>
+      </div>
+      <div>
+        <div class="product-name">${esc(title(p.name))}</div>
+        <div class="hint">${esc(title(p.category || 'другое'))}</div>
+      </div>
+      <div class="product-desc">${esc(p.description || 'Без описания')}</div>
+      <div><span class="product-price">${esc(money(p.price))}</span>${old}</div>
+    </button>`;
+  }).join('') : '<div class="product-empty">Товары не найдены</div>';
+}
+
+$('#productQuery').oninput = e => { state.productQuery = e.target.value; renderProducts(); };
+$('#addProduct').onclick = () => openProduct(null);
+$('#productGrid').onclick = e => {
+  const card = e.target.closest('[data-product]');
+  if (card) openProduct(card.dataset.product);
+};
+
+function openProduct(id) {
+  const product = id ? state.products.find(p => String(p.id) === String(id)) : null;
+  if (id && !product) return toast('Товар не найден');
+  state.editingProduct = product ? product.id : null;
+  const p = product || { name: '', category: '', price: '', old_price: null, emoji: '🛍️', description: '', sale: '', active: 1 };
+  const categories = [...new Set(state.products.map(x => x.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  $('#modalCard').innerHTML = `
+    <form id="productForm" novalidate>
+      <div class="modal-head">
+        <div><h2>${product ? 'Товар #' + product.id : 'Новый товар'}</h2>
+          <span class="hint">${product ? (product.active ? 'В каталоге' : 'Скрыт из каталога') : 'Заполните карточку товара'}</span></div>
+        <button type="button" class="ghost small" data-close="1">Закрыть</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full"><label for="pfName">Название</label><input id="pfName" maxlength="200" autocomplete="off"></div>
+        <div class="field"><label for="pfCategory">Категория</label><input id="pfCategory" list="pfCategories" maxlength="100" autocomplete="off">
+          <datalist id="pfCategories">${categories.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
+        <div class="field"><label for="pfEmoji">Эмодзи</label><input id="pfEmoji" maxlength="16" autocomplete="off"></div>
+        <div class="field"><label for="pfPrice">Цена, ${esc(state.symbol)}</label><input id="pfPrice" type="number" min="0" step="1" inputmode="numeric"></div>
+        <div class="field"><label for="pfOld">Старая цена, ${esc(state.symbol)}</label><input id="pfOld" type="number" min="0" step="1" inputmode="numeric" placeholder="необязательно"></div>
+        <div class="field"><label for="pfSale">Акция / бейдж</label><input id="pfSale" maxlength="60" placeholder="например, Хит"></div>
+        <div class="field"><label for="pfActive">Статус</label><select id="pfActive"><option value="1">В каталоге</option><option value="0">Скрыт</option></select></div>
+        <div class="field full"><label for="pfDesc">Описание</label><textarea id="pfDesc" rows="3" maxlength="1000"></textarea></div>
+      </div>
+      <div class="error" id="productError"></div>
+      <div class="modal-actions">
+        <button class="primary" type="submit" id="productSave">Сохранить</button>
+        <button class="ghost" type="button" data-close="1">Отмена</button>
+      </div>
+    </form>`;
+  $('#pfName').value = p.name || '';
+  $('#pfCategory').value = p.category || '';
+  $('#pfEmoji').value = p.emoji || '';
+  $('#pfPrice').value = p.price === null || p.price === undefined ? '' : p.price;
+  $('#pfOld').value = p.old_price ? p.old_price : '';
+  $('#pfSale').value = p.sale || '';
+  $('#pfActive').value = p.active ? '1' : '0';
+  $('#pfDesc').value = p.description || '';
+  $('#modal').classList.remove('hidden');
+  setTimeout(() => $('#pfName').focus(), 30);
+  $('#productForm').onsubmit = async e => {
+    e.preventDefault();
+    const errBox = $('#productError');
+    errBox.textContent = '';
+    const wasEdit = state.editingProduct !== null;
+    let payload;
+    try {
+      payload = {
+        name: $('#pfName').value.trim(),
+        category: $('#pfCategory').value.trim(),
+        emoji: $('#pfEmoji').value.trim(),
+        price: parsePrice($('#pfPrice').value, 'цену', true),
+        old_price: parsePrice($('#pfOld').value, 'старую цену', false),
+        sale: $('#pfSale').value.trim(),
+        description: $('#pfDesc').value.trim(),
+        active: $('#pfActive').value === '1' ? 1 : 0,
+      };
+      if (!payload.name) throw new Error('Укажите название товара');
+      if (!payload.category) throw new Error('Укажите категорию');
+    } catch (error) { errBox.textContent = error.message; return; }
+    const btn = $('#productSave');
+    btn.disabled = true;
+    try {
+      if (wasEdit) {
+        await api('/admin/api/products/' + encodeURIComponent(state.editingProduct), { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await api('/admin/api/products', { method: 'POST', body: JSON.stringify(payload) });
+      }
+      closeModal();
+      toast(wasEdit ? 'Товар сохранён' : 'Товар добавлен');
+      loadProducts();
+    } catch (error) {
+      if (error.status === 401) handleError(error);
+      errBox.textContent = error.message;
+      btn.disabled = false;
+    }
+  };
+}
+
+/* ── calendar ── */
+async function loadCalendar() {
+  try {
+    const d = await api('/admin/api/calendar?month=' + encodeURIComponent(state.calendar.month));
+    state.calendar.month = d.month;
+    state.calendar.items = d.items || [];
+    state.calendar.meta = d.meta || null;
+    if (d.meta && d.meta.symbol) state.symbol = d.meta.symbol;
+    renderCalendar();
+  } catch (error) { handleError(error); }
+}
+
+function renderCalendar() {
+  const [year, month] = state.calendar.month.split('-').map(Number);
+  const first = new Date(year, month - 1, 1);
+  const monthEnd = new Date(year, month, 0).getDate();
+  const offset = (first.getDay() + 6) % 7;
+  const totalCells = Math.ceil((offset + monthEnd) / 7) * 7;
+  const today = isoDay(new Date());
+  const byDay = {};
+  for (const b of state.calendar.items) (byDay[b.day] = byDay[b.day] || []).push(b);
+
+  $('#calTitle').textContent = title(first.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }));
+  const counts = { paid: 0, pending: 0, cancelled: 0, test: 0 };
+  for (const b of state.calendar.items) if (b.status in counts) counts[b.status]++;
+  const parts = ['Всего записей: ' + state.calendar.items.length];
+  if (counts.paid) parts.push('оплачено ' + counts.paid);
+  if (counts.pending) parts.push('ожидают ' + counts.pending);
+  if (counts.cancelled) parts.push('отменено ' + counts.cancelled);
+  if (counts.test) parts.push('тестовых ' + counts.test);
+  $('#calMeta').textContent = parts.join(' · ');
+
+  let html = '';
+  for (let i = 0; i < totalCells; i++) {
+    const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() - offset + i);
+    const key = isoDay(d);
+    const inMonth = d.getMonth() === month - 1;
+    const list = byDay[key] || [];
+    const chips = inMonth ? list.map(b => {
+      const tip = [b.time, b.user_name || '—', title(b.service_name || '—'), money(b.price), (statusMap[b.status] || [b.status])[0]].join(' · ');
+      return `<button type="button" class="cal-booking ${esc(b.status)}" data-booking="${b.id}" title="${esc(tip)}"><b>${esc(b.time)}</b> ${esc(b.user_name || '—')} · ${esc(title(b.service_name || '—'))}</button>`;
+    }).join('') : '';
+    const dayLabel = inMonth
+      ? `<button type="button" class="cal-day-btn" data-add-day="${key}" title="Добавить запись на ${esc(key)}">${d.getDate()}</button>`
+      : `<span>${d.getDate()}</span>`;
+    html += `<div class="cal-cell ${inMonth ? '' : 'other'} ${key === today ? 'today' : ''}">
+      <div class="cal-daynum">${dayLabel}${inMonth && list.length ? `<span class="cal-day-count">${list.length}</span>` : ''}</div>${chips}
+    </div>`;
+  }
+  $('#calGrid').innerHTML = html;
+}
+
+function shiftCalendar(delta) {
+  const [year, month] = state.calendar.month.split('-').map(Number);
+  state.calendar.month = monthKey(new Date(year, month - 1 + delta, 1));
+  loadCalendar();
+}
+$('#calPrev').onclick = () => shiftCalendar(-1);
+$('#calNext').onclick = () => shiftCalendar(1);
+$('#calToday').onclick = () => { state.calendar.month = monthKey(new Date()); loadCalendar(); };
+$('#calGrid').onclick = e => {
+  const addBtn = e.target.closest('[data-add-day]');
+  if (addBtn) return openBookingCreate(addBtn.dataset.addDay);
+  const btn = e.target.closest('[data-booking]');
+  if (btn) openBookingEdit(btn.dataset.booking);
+};
+
+function bookingStatusBadge(status) {
+  const st = statusMap[status] || [status, ''];
+  return `<span class="badge ${st[1]}">${esc(st[0])}</span>`;
+}
+
+async function fetchBookingServices() {
+  const d = await api('/admin/api/services');
+  state.bookingServices = d.items || [];
+  return state.bookingServices;
+}
+
+function showBookingForm(b, isNew) {
+  const services = isNew
+    ? state.bookingServices.filter(s => s.active)
+    : state.bookingServices;
+  if (isNew && !services.length) {
+    closeModal();
+    return toast('Нет активных услуг для новой записи');
+  }
+  const options = services.map(s =>
+    `<option value="${s.id}" ${String(s.id) === String(b.service_id) ? 'selected' : ''}>${esc(title(s.name))} · ${esc(s.duration)} мин · ${esc(money(s.price))}${s.active ? '' : ' (скрыта)'}</option>`
+  ).join('');
+  const statusOptions = ['paid', 'pending', 'cancelled', 'test'].map(st =>
+    `<option value="${st}" ${b.status === st ? 'selected' : ''}>${esc((statusMap[st] || [st])[0])}</option>`
+  ).join('');
+  state.current = isNew ? null : b;
+  $('#modalCard').innerHTML = `
+    <form id="bookingForm" novalidate>
+      <div class="modal-head">
+        <div><h2>${isNew ? 'Новая запись' : 'Запись #' + b.id}</h2>${isNew ? '<span class="hint">Запись появится в календаре сразу после сохранения</span>' : bookingStatusBadge(b.status)}</div>
+        <button type="button" class="ghost small" data-close="1">Закрыть</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full"><label for="bfService">Услуга</label><select id="bfService">${options}</select></div>
+        <div class="field"><label for="bfDay">Дата</label><input id="bfDay" type="date" value="${esc(b.day)}"></div>
+        <div class="field"><label for="bfTime">Время</label><input id="bfTime" type="time" value="${esc(b.time)}"></div>
+        <div class="field"><label for="bfName">Клиент</label><input id="bfName" maxlength="200" value="${esc(b.user_name || '')}" placeholder="имя клиента"></div>
+        <div class="field"><label for="bfPrice">Стоимость, ${esc(state.symbol)}</label><input id="bfPrice" type="number" min="0" step="1" inputmode="numeric" value="${esc(b.price)}"></div>
+        <div class="field"><label for="bfStatus">Статус</label><select id="bfStatus">${statusOptions}</select></div>
+        ${isNew ? '' : `<div class="field"><label>Промокод</label><input value="${esc(b.promo || '—')}" disabled></div>`}
+        <div class="field full"><div class="hint" id="bfHint"></div></div>
+      </div>
+      <div class="error" id="bookingError"></div>
+      <div class="modal-actions">
+        <button class="primary" type="submit" id="bookingSave">${isNew ? 'Создать запись' : 'Сохранить'}</button>
+        <button class="ghost" type="button" data-close="1">Отмена</button>
+      </div>
+    </form>`;
+  const priceInput = $('#bfPrice');
+  if (isNew) priceInput.dataset.auto = '1';
+  const updateHint = () => {
+    const svc = state.bookingServices.find(s => String(s.id) === $('#bfService').value);
+    const meta = state.calendar.meta;
+    const hours = meta ? ` · рабочие часы ${String(meta.open_hour).padStart(2, '0')}:00–${String(meta.close_hour).padStart(2, '0')}:00` : '';
+    $('#bfHint').textContent = svc ? `Длительность: ${svc.duration} мин${hours}. Пересечения с активными записями проверяются при сохранении.` : '';
+  };
+  $('#bfService').onchange = () => {
+    updateHint();
+    if (isNew) {
+      const svc = state.bookingServices.find(s => String(s.id) === $('#bfService').value);
+      if (svc && priceInput.dataset.auto === '1') priceInput.value = svc.price;
+    }
+  };
+  priceInput.addEventListener('input', () => { if (isNew) priceInput.dataset.auto = '0'; });
+  updateHint();
+  $('#modal').classList.remove('hidden');
+  setTimeout(() => (isNew ? $('#bfTime').focus() : $('#bfName').focus()), 30);
+  $('#bookingForm').onsubmit = async e => {
+    e.preventDefault();
+    const errBox = $('#bookingError');
+    errBox.textContent = '';
+    let payload;
+    try {
+      payload = {
+        service_id: Number($('#bfService').value),
+        day: $('#bfDay').value,
+        time: $('#bfTime').value,
+        user_name: $('#bfName').value.trim(),
+        price: parsePrice($('#bfPrice').value, 'стоимость', true),
+        status: $('#bfStatus').value,
+      };
+      if (!payload.service_id) throw new Error('Выберите услугу');
+      if (!payload.day) throw new Error('Укажите дату');
+      if (!payload.time) throw new Error('Укажите время');
+    } catch (error) { errBox.textContent = error.message; return; }
+    const btn = $('#bookingSave');
+    btn.disabled = true;
+    try {
+      if (isNew) {
+        await api('/admin/api/orders', { method: 'POST', body: JSON.stringify(payload) });
+        closeModal();
+        toast('Запись создана на ' + payload.day);
+      } else {
+        await api('/admin/api/orders/' + encodeURIComponent(b.id), { method: 'PUT', body: JSON.stringify(payload) });
+        closeModal();
+        toast('Запись #' + b.id + ' сохранена');
+      }
+      loadCurrent();
+    } catch (error) {
+      if (error.status === 401) handleError(error);
+      errBox.textContent = error.message;
+      btn.disabled = false;
+    }
+  };
+}
+
+async function openBookingEdit(id) {
+  try {
+    const [b] = await Promise.all([
+      api('/admin/api/orders/' + encodeURIComponent(id)),
+      fetchBookingServices(),
+    ]);
+    showBookingForm(b, false);
+  } catch (error) { handleError(error); }
+}
+
+async function openBookingCreate(day) {
+  try {
+    const services = await fetchBookingServices();
+    const first = services.find(s => s.active);
+    if (!first) return toast('Нет активных услуг для новой записи');
+    showBookingForm({
+      service_id: first.id,
+      day,
+      time: '',
+      user_name: '',
+      price: first.price,
+      status: 'paid',
+      promo: null,
+    }, true);
+  } catch (error) { handleError(error); }
+}
 
 /* ── health ── */
 async function loadHealth() {
@@ -575,13 +1002,31 @@ async function sendAiCommand(text) {
     ) + '</b>';
     if (d.category) html += '<div class="muted">Категория: ' + esc(title(d.category)) + '</div>';
     html += chatJson(d.parsed);
+    const candidates = Array.isArray(d.candidates) ? d.candidates : [];
+    const confidence = Number(d.confidence || 0);
+    if (candidates.length) {
+      html += '<div class="muted">Совпадение с каталогом: ' + esc(confidence) + '%</div>';
+    }
+    let buttons = '';
+    if (candidates.length && confidence < 85) {
+      html += '<div class="muted" style="margin-top:8px">Возможно, вы имели в виду:</div>';
+      for (const c of candidates) {
+        const kindLabel = c.kind === 'service' ? 'Услуга' : 'Товар';
+        const label = kindLabel + ': ' + title(c.name) + (c.active ? '' : ' (скрыт)') + ' · ' + c.score + '%';
+        buttons += '<button type="button" class="ghost small" data-ai-pick="' + esc(c.id) + '" data-ai-kind="' + esc(c.kind) + '" data-ai-pending="' + esc(d.id) + '">' + esc(label) + '</button>';
+      }
+    }
     if (d.can_apply) {
-      html += '<div class="chat-actions">'
-        + '<button class="primary" data-ai-confirm="' + esc(d.id) + '">Подтвердить</button>'
-        + '<button class="ghost" data-ai-cancel="' + esc(d.id) + '">Отмена</button>'
-        + '</div>';
-    } else {
-      html += '<div class="muted">Действие не распознано — изменения не применены.</div>';
+      buttons += '<button class="primary" data-ai-confirm="' + esc(d.id) + '">Подтвердить</button>';
+    }
+    if (d.can_apply || candidates.length) {
+      buttons += '<button class="ghost" data-ai-cancel="' + esc(d.id) + '">Отмена</button>';
+    }
+    if (buttons) html += '<div class="chat-actions">' + buttons + '</div>';
+    if (!d.can_apply) {
+      html += '<div class="muted" style="margin-top:8px">' + (candidates.length
+        ? 'Совпадение неуверенное — выберите подходящий вариант или отмените.'
+        : 'Действие не распознано или похожих позиций нет — изменения не применены.') + '</div>';
     }
     chatAppend('bot', html);
   } catch (error) {
@@ -604,22 +1049,27 @@ $('#chatForm').onsubmit = e => {
 
 $('#chat').onclick = async e => {
   const confirmBtn = e.target.closest('[data-ai-confirm]');
+  const pickBtn = e.target.closest('[data-ai-pick]');
   const cancelBtn = e.target.closest('[data-ai-cancel]');
-  if (!confirmBtn && !cancelBtn) return;
-  const btn = confirmBtn || cancelBtn;
-  const id = confirmBtn ? confirmBtn.dataset.aiConfirm : cancelBtn.dataset.aiCancel;
+  if (!confirmBtn && !cancelBtn && !pickBtn) return;
+  const btn = confirmBtn || pickBtn || cancelBtn;
+  const id = confirmBtn ? confirmBtn.dataset.aiConfirm
+    : pickBtn ? pickBtn.dataset.aiPending
+    : cancelBtn.dataset.aiCancel;
   const actions = btn.closest('.chat-actions');
   if (actions) actions.remove();
+  const payload = { id };
+  if (pickBtn) payload.choice = { kind: pickBtn.dataset.aiKind, id: Number(pickBtn.dataset.aiPick) };
   try {
-    const d = await api('/admin/api/ai/' + (confirmBtn ? 'confirm' : 'cancel'), {
+    const d = await api('/admin/api/ai/' + (cancelBtn ? 'cancel' : 'confirm'), {
       method: 'POST',
-      body: JSON.stringify({ id }),
+      body: JSON.stringify(payload),
     });
     if (d.ok === false) {
       chatAppend('error', '⚠️ ' + esc(d.message));
     } else {
-      chatAppend('bot', '✅ ' + esc(d.message));
-      if (confirmBtn) {
+      chatAppend('bot', (cancelBtn ? '❌ ' : '✅ ') + esc(d.message));
+      if (!cancelBtn) {
         toast('Каталог обновлён');
         loadOverview();
       }

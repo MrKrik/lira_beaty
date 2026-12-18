@@ -50,7 +50,7 @@ def _short_error(exc: Exception) -> str:
     return text if len(text) <= 200 else text[:197] + "…"
 
 
-async def collect_health(bot: Bot) -> dict:
+async def collect_health(bot: Bot | None) -> dict:
     checks = []
 
     try:
@@ -104,34 +104,56 @@ async def collect_health(bot: Bot) -> dict:
         _check("static", "Mini App и config.js", config_ok, " · ".join(parts))
     )
 
-    try:
-        me = await asyncio.wait_for(bot.get_me(), timeout=8)
+    if bot is None:
         checks.append(
             _check(
                 "telegram",
                 "Telegram Bot API",
-                True,
-                f"@{me.username or '—'} (id {me.id})",
+                False,
+                "бот не подключён к этому процессу (задайте BOT_TOKEN)",
             )
         )
-    except Exception as exc:
-        checks.append(_check("telegram", "Telegram Bot API", False, _short_error(exc)))
-
-    try:
-        info = await asyncio.wait_for(bot.get_webhook_info(), timeout=8)
-        polling = not info.url
         checks.append(
             _check(
                 "updates",
                 "Получение обновлений",
-                polling,
-                "polling: webhook не установлен"
-                if polling
-                else f"ВНИМАНИЕ: установлен webhook {info.url} — polling не получит обновления",
+                False,
+                "бот не подключён к этому процессу — проверка недоступна",
             )
         )
-    except Exception as exc:
-        checks.append(_check("updates", "Получение обновлений", False, _short_error(exc)))
+    else:
+        try:
+            me = await asyncio.wait_for(bot.get_me(), timeout=8)
+            checks.append(
+                _check(
+                    "telegram",
+                    "Telegram Bot API",
+                    True,
+                    f"@{me.username or '—'} (id {me.id})",
+                )
+            )
+        except Exception as exc:
+            checks.append(
+                _check("telegram", "Telegram Bot API", False, _short_error(exc))
+            )
+
+        try:
+            info = await asyncio.wait_for(bot.get_webhook_info(), timeout=8)
+            polling = not info.url
+            checks.append(
+                _check(
+                    "updates",
+                    "Получение обновлений",
+                    polling,
+                    "polling: webhook не установлен"
+                    if polling
+                    else f"ВНИМАНИЕ: установлен webhook {info.url} — polling не получит обновления",
+                )
+            )
+        except Exception as exc:
+            checks.append(
+                _check("updates", "Получение обновлений", False, _short_error(exc))
+            )
 
     mode = "Telegram Stars (XTR)" if CURRENCY == "XTR" else f"Провайдер ({CURRENCY})"
     checks.append(
@@ -188,14 +210,20 @@ async def collect_health(bot: Bot) -> dict:
 
 
 async def health(request: web.Request) -> web.Response:
-    return web.json_response(await collect_health(request.app["bot"]))
+    return web.json_response(await collect_health(request.app.get("bot")))
 
 
 async def invoice_check(request: web.Request) -> web.Response:
     """Создаёт тестовый счёт, не связанный ни с одной записью."""
+    bot = request.app.get("bot")
+    if bot is None:
+        return web.json_response(
+            {"ok": False, "error": "Бот не подключён к этому процессу (задайте BOT_TOKEN)"},
+            status=503,
+        )
     try:
         link = await asyncio.wait_for(
-            request.app["bot"].create_invoice_link(
+            bot.create_invoice_link(
                 title="Проверка оплаты",
                 description=f"{SALON}: тестовый счёт из админ-панели",
                 payload=f"healthcheck-{int(time.time())}",

@@ -66,6 +66,9 @@ async def overview(_: web.Request) -> web.Response:
         "services": db.execute(
             "select count(*) from services where active=1"
         ).fetchone()[0],
+        "products": db.execute(
+            "select count(*) from products where active=1"
+        ).fetchone()[0],
         "users": db.execute("select count(*) from users").fetchone()[0],
         "promos": db.execute("select count(*) from promos").fetchone()[0],
     }
@@ -111,6 +114,7 @@ async def overview(_: web.Request) -> web.Response:
             "active_holds": holds,
             "counts": {
                 "services": counts["services"],
+                "products": counts["products"],
                 "users": counts["users"],
                 "promos": counts["promos"],
                 "active_promos": active_promos,

@@ -9,6 +9,8 @@ import json
 import re
 import time
 import uuid
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -20,6 +22,13 @@ try:
     import ollama
 except ImportError:  # пакет не установлен — сообщим об этом при разборе
     ollama = None
+
+try:
+    import pymorphy3
+
+    _morph = pymorphy3.MorphAnalyzer()
+except Exception:  # пакет/словари недоступны — остаётся грубый стемминг
+    _morph = None
 
 
 class AiError(RuntimeError):
@@ -48,15 +57,25 @@ class ListingProfile(BaseModel):
         )
     )
     category: str = Field(
+        max_length=64,
         description=(
             "Категория на русском языке с маленькой буквы, например "
             "«красота и уход»; «другое», если непонятно"
-        )
+        ),
     )
     name: str = Field(
-        description="Название товара или услуги; пустая строка, если не определено"
+        max_length=120,
+        description=(
+            "Название товара или услуги: в нижнем регистре, без кавычек и лишних "
+            "пробелов; бренды и латиницу сохраняй как в тексте; пустая строка, "
+            "если название не определено"
+        ),
     )
-    price: int = Field(description="Цена в рублях; 0, если цена не указана")
+    price: int = Field(
+        ge=0,
+        le=10_000_000,
+        description="Цена в рублях (целое число); 0, если цена не указана",
+    )
 
 
 SYSTEM_PROMPT = """Ты парсер объявлений. Определи параметры из текста:
@@ -68,7 +87,14 @@ SYSTEM_PROMPT = """Ты парсер объявлений. Определи па
 - item_type: product (физический товар), service (услуга, работа), unknown
 - category: категория на русском с маленькой буквы (если не указана — определи сам, иначе "другое")
 - name: название товара или услуги
-- price: цена в рублях (число, при удалении всегда 0)
+- price: цена в рублях (целое число, при удалении всегда 0)
+
+Правила выбора name:
+- если в каталоге ниже есть подходящая позиция — используй её точное название и категорию;
+- название в нижнем регистре, без кавычек и лишних пробелов;
+- бренды и латиницу сохраняй как в тексте: «крем Beaty», «гель L'Oreal»;
+- если в названии есть «+» или «&», заменяй их на «с» или «и»: «маникюр+покрытие» → «маникюр с покрытием»;
+- если подходящей позиции в каталоге нет — придумай короткое название сам.
 
 Примеры:
 Текст: "Выложи крем, название Beaty за 700 рублей" -> {"action": "publish", "item_type": "product", "category": "красота и уход", "name": "крем Beaty", "price": 700}
@@ -76,7 +102,14 @@ SYSTEM_PROMPT = """Ты парсер объявлений. Определи па
 Текст: "Удали маникюр с покрытием из категории красота и здоровье" -> {"action": "delete", "item_type": "service", "category": "красота и здоровье", "name": "маникюр с покрытием", "price": 0}
 Текст: "Сними с продажи кабель" -> {"action": "delete", "item_type": "product", "category": "электроника", "name": "кабель", "price": 0}
 Текст: "Поменяй цену на ремонт ноутбуков на 1500" -> {"action": "update", "item_type": "service", "category": "ремонт и обслуживание", "name": "ремонт ноутбуков", "price": 1500}
+Текст: "Подними цену на маникюр до 2500" -> {"action": "update", "item_type": "service", "category": "красота и здоровье", "name": "маникюр", "price": 2500}
+Текст: "Убери из каталога массаж" -> {"action": "delete", "item_type": "service", "category": "красота и здоровье", "name": "массаж", "price": 0}
+Текст: "Опубликуй крем для рук за 450" -> {"action": "publish", "item_type": "product", "category": "красота и уход", "name": "крем для рук", "price": 450}
+Текст: "Поставь цену 990 на гель для душа" -> {"action": "update", "item_type": "product", "category": "красота и уход", "name": "гель для душа", "price": 990}
 """
+
+# Сколько активных позиций каталога показывать модели в промпте.
+CATALOG_PROMPT_LIMIT = 50
 
 ACTION_LABELS = {
     "publish": "Добавить / выложить",
@@ -127,8 +160,123 @@ def _wrap_ollama_error(exc: Exception) -> AiUnavailable:
     return AiUnavailable(f"Ошибка Ollama: {_short_error(exc)}")
 
 
-def parse_command(text: str, model: str | None = None) -> dict:
-    """Разбирает текст команды моделью Ollama и возвращает dict по схеме."""
+def _active_catalog_rows() -> list:
+    return db.execute(
+        "select 'товар' as kind, name, category from products where active=1 "
+        "union all "
+        "select 'услуга' as kind, name, category from services where active=1"
+    ).fetchall()
+
+
+def _catalog_context(query: str = "", limit: int = CATALOG_PROMPT_LIMIT) -> str:
+    """Короткий снимок активного каталога для промпта модели.
+
+    Если позиций больше лимита, отбираем релевантные запросу по токенам;
+    если и таких нет — сообщаем только категории, чтобы не раздувать промпт.
+    """
+    rows = _active_catalog_rows()
+    total = len(rows)
+    if total == 0:
+        return "Каталог пуст."
+
+    if total > limit:
+        query_tokens = _tokens(query) if query else set()
+        relevant = []
+        if query_tokens:
+            for row in rows:
+                overlap = len(query_tokens & _tokens(row["name"]))
+                if overlap:
+                    relevant.append((overlap, row))
+        if relevant:
+            relevant.sort(key=lambda item: (-item[0], item[1]["name"].casefold()))
+            rows = [row for _, row in relevant[:limit]]
+        else:
+            categories = sorted({row["category"] or "другое" for row in rows})
+            return (
+                f"В каталоге {total} активных позиций, показываю только категории: "
+                f"{', '.join(categories)}. "
+                "Если подходящее название не очевидно — придумай короткое сам."
+            )
+
+    lines = [
+        f"- {row['name']} ({row['kind']}, категория: {row['category'] or 'другое'})"
+        for row in sorted(rows, key=lambda row: row["name"].casefold())
+    ]
+    if len(lines) < total:
+        head = f"Подходящие активные позиции каталога ({len(lines)} из {total}):"
+    else:
+        head = f"Активные позиции каталога ({total}):"
+    return head + "\n" + "\n".join(lines)
+
+
+def build_system_prompt(query: str = "") -> str:
+    return SYSTEM_PROMPT + "\n" + _catalog_context(query)
+
+
+_build_system_prompt = build_system_prompt
+
+
+def _sanitize_profile_data(data: dict) -> dict:
+    """Мягко приводит ответ модели к схеме перед повторной проверкой."""
+    cleaned = dict(data)
+
+    for key in ("action", "item_type"):
+        value = cleaned.get(key)
+        if isinstance(value, str):
+            cleaned[key] = value.strip().lower()
+
+    category = cleaned.get("category")
+    if not isinstance(category, str) or not category.strip():
+        category = "другое"
+    cleaned["category"] = " ".join(category.split())[:64]
+
+    name = cleaned.get("name")
+    if not isinstance(name, str):
+        name = ""
+    cleaned["name"] = " ".join(name.split())[:120]
+
+    price = cleaned.get("price")
+    try:
+        if isinstance(price, bool) or price is None:
+            price = 0 if price is None else int(price)
+        else:
+            price = int(float(str(price).replace(" ", "").replace(",", ".")))
+    except (TypeError, ValueError):
+        price = 0
+    cleaned["price"] = max(0, min(price, 10_000_000))
+    return cleaned
+
+
+def _validate_profile(raw: str) -> dict:
+    try:
+        return ListingProfile.model_validate_json(raw).model_dump()
+    except (ValidationError, ValueError) as first_exc:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            raise AiParseError(
+                f"Нейросеть вернула некорректный JSON: {_short_error(first_exc)}"
+            ) from first_exc
+        if isinstance(data, dict):
+            try:
+                return ListingProfile.model_validate(
+                    _sanitize_profile_data(data)
+                ).model_dump()
+            except ValidationError:
+                pass
+        raise AiParseError(
+            f"Нейросеть вернула некорректный JSON: {_short_error(first_exc)}"
+        ) from first_exc
+
+
+def parse_command(
+    text: str, model: str | None = None, system_prompt: str | None = None
+) -> dict:
+    """Разбирает текст команды моделью Ollama и возвращает dict по схеме.
+
+    system_prompt можно передать заранее (например, собранный в основном потоке
+    перед вызовом в рабочем потоке), иначе он собирается здесь.
+    """
     text = " ".join((text or "").split())
     if not text:
         raise AiParseError("Пустой текст команды")
@@ -139,6 +287,8 @@ def parse_command(text: str, model: str | None = None) -> dict:
             "Не установлен пакет ollama. Выполните: pip install -r requirements.txt"
         )
 
+    if system_prompt is None:
+        system_prompt = build_system_prompt(text)
     try:
         client = ollama.Client(
             host=OLLAMA_HOST or None,
@@ -147,7 +297,7 @@ def parse_command(text: str, model: str | None = None) -> dict:
         response = client.chat(
             model=model or OLLAMA_MODEL,
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": text},
             ],
             format=ListingProfile.model_json_schema(),
@@ -156,11 +306,7 @@ def parse_command(text: str, model: str | None = None) -> dict:
     except Exception as exc:
         raise _wrap_ollama_error(exc) from exc
 
-    try:
-        parsed = ListingProfile.model_validate_json(response.message.content)
-    except (ValidationError, ValueError) as exc:
-        raise AiParseError(f"Нейросеть вернула некорректный JSON: {_short_error(exc)}") from exc
-    return parsed.model_dump()
+    return _validate_profile(response.message.content)
 
 
 def check_ollama() -> dict:
@@ -230,9 +376,20 @@ def _stem(word: str) -> str:
     return word
 
 
+@lru_cache(maxsize=4096)
+def _lemma(word: str) -> str:
+    """Лемма слова через pymorphy3; без пакета — грубый стемминг."""
+    if _morph is None:
+        return _stem(word)
+    try:
+        return _morph.parse(word)[0].normal_form.replace("ё", "е")
+    except Exception:
+        return _stem(word)
+
+
 def _tokens(value: str) -> set[str]:
     return {
-        _stem(word)
+        _lemma(word)
         for word in _normalize_text(value).split()
         if word not in _STOPWORDS
     }
@@ -243,26 +400,35 @@ def _match_score(requested: str, candidate: str) -> int:
 
     100 — точное совпадение, 95 — те же слова в другом порядке
     («маникюр с покрытием» и «маникюр + покрытие»), 90 — все слова одного
-    названия входят в другое, 60..80 — частичное совпадение слов.
+    названия входят в другое, 60..89 — частичное совпадение слов или
+    опечатки (символьная похожесть).
     """
     left, right = _normalize_text(requested), _normalize_text(candidate)
     if not left or not right:
         return 0
     if left == right:
         return 100
+
+    # 1. Токенный сигнал (слова в нормальной форме).
+    token_score = 0
     left_tokens, right_tokens = _tokens(requested), _tokens(candidate)
-    if not left_tokens or not right_tokens:
-        return 0
-    if left_tokens == right_tokens:
-        return 95
-    if left_tokens <= right_tokens or right_tokens <= left_tokens:
-        return 90
-    common = left_tokens & right_tokens
-    if common:
-        ratio = len(common) / min(len(left_tokens), len(right_tokens))
-        if ratio >= 0.66:
-            return 60 + int(ratio * 20)
-    return 0
+    if left_tokens and right_tokens:
+        if left_tokens == right_tokens:
+            token_score = 95
+        elif left_tokens <= right_tokens or right_tokens <= left_tokens:
+            token_score = 90
+        else:
+            common = left_tokens & right_tokens
+            if common:
+                ratio = len(common) / min(len(left_tokens), len(right_tokens))
+                if ratio >= 0.5:
+                    token_score = 50 + int(ratio * 40)
+
+    # 2. Символьный сигнал — ловит опечатки вроде «маникбр» / «маникюр».
+    seq = SequenceMatcher(None, left, right).ratio()
+    char_score = int(seq * 85) if seq >= 0.75 else 0
+
+    return max(token_score, char_score)
 
 
 def _same_name(left: str, right: str) -> bool:
@@ -275,60 +441,170 @@ def _match_note(requested: str, actual: str) -> str:
     return f" Название сопоставлено с «{actual}»."
 
 
-def _find_rows(table: str, name: str) -> list:
-    """Ищет товары/услуги по названию с учётом опечаток и другого порядка слов.
+# Небольшой бонус к оценке за совпадение категории (только для активных позиций):
+# категория уточняет выбор, но не перекрывает заметно лучшее совпадение названия.
+CATEGORY_BONUS = 5
+# Минимальная похожесть для показа кандидатов в подсказках.
+CANDIDATE_THRESHOLD = 40
 
-    SQLite lower() не работает с кириллицей, поэтому сравнение идёт в Python.
-    """
-    rows = db.execute(f"select * from {table} order by active desc, id").fetchall()
+
+def _row_bonus(row, category: str) -> int:
+    cat = _normalize_category(category)
+    if cat == "другое" or not row["active"]:
+        return 0
+    return CATEGORY_BONUS if _normalize_category(row["category"] or "") == cat else 0
+
+
+def _scored_matches(item_type: str, name: str, category: str = "") -> list:
+    """Все позиции выше порога похожести: (kind, raw_score, total_score, row)."""
+    types = ["product", "service"] if item_type == "unknown" else [item_type]
     scored = []
-    for row in rows:
-        score = _match_score(name, row["name"])
-        if score >= MATCH_THRESHOLD:
-            scored.append((score, row))
+    for kind in types:
+        if kind not in ("product", "service"):
+            continue
+        table = _table(kind)
+        rows = db.execute(f"select * from {table} order by active desc, id").fetchall()
+        for row in rows:
+            raw = _match_score(name, row["name"])
+            if raw < MATCH_THRESHOLD:
+                continue
+            total = raw + _row_bonus(row, category)
+            scored.append((kind, raw, total, row))
+    return scored
+
+
+def _top_tied(items: list) -> list[tuple[str, object]]:
+    """Лучшие по итоговой оценке, затем по сырой похожести; активные в приоритете."""
+    best_total = max(item[2] for item in items)
+    top = [item for item in items if item[2] == best_total]
+    best_raw = max(item[1] for item in top)
+    top = [item for item in top if item[1] == best_raw]
+    active = [item for item in top if item[3]["active"]]
+    return [(kind, row) for kind, _, _, row in (active or top)]
+
+
+def _select_matches(scored: list) -> list[tuple[str, object]]:
     if not scored:
         return []
-
-    exact = [row for score, row in scored if score >= 100]
+    exact = [item for item in scored if item[1] >= 100]
     if exact:
-        active = [row for row in exact if row["active"]]
+        active = [item for item in exact if item[3]["active"]]
         if active:
-            return active
+            return _top_tied(active)
         # Точное название снято с продажи. Если есть активный почти-дубль
         # («Маникюр + покрытие» и «маникюр с покрытием»), обновляем его,
         # чтобы не плодить одинаковые позиции.
         near = [
-            row
-            for score, row in scored
-            if score >= NEAR_DUPLICATE and row["active"]
+            item
+            for item in scored
+            if item[1] >= NEAR_DUPLICATE and item[3]["active"]
         ]
-        return near or exact
-
-    best = max(score for score, _ in scored)
-    candidates = [row for score, row in scored if score == best]
-    active = [row for row in candidates if row["active"]]
-    return active or candidates
+        return _top_tied(near or exact)
+    return _top_tied(scored)
 
 
-def _find_listings(item_type: str, name: str) -> list[tuple[str, object]]:
-    types = ["product", "service"] if item_type == "unknown" else [item_type]
-    matches = []
-    for kind in types:
-        table = "products" if kind == "product" else "services"
-        matches.extend((kind, row) for row in _find_rows(table, name))
-    return matches
+def _find_rows(table: str, name: str, category: str = "") -> list:
+    """Ищет товары/услуги по названию с учётом опечаток и другого порядка слов.
 
-
-def _filter_by_category(matches: list, category: str) -> list:
-    """Категория — уточняющий признак: сужаем выбор, только если есть совпадения."""
-    if not category or category == "другое":
-        return matches
-    narrowed = [
-        (kind, row)
-        for kind, row in matches
-        if (row["category"] or "").strip().casefold() == category
+    SQLite lower() не работает с кириллицей, поэтому сравнение идёт в Python.
+    """
+    kind = "product" if table == "products" else "service"
+    scored = [
+        item
+        for item in _scored_matches(kind, name, category)
+        if item[0] == kind
     ]
-    return narrowed or matches
+    return [row for _, row in _select_matches(scored)]
+
+
+def _find_listings(
+    item_type: str, name: str, category: str = ""
+) -> list[tuple[str, object]]:
+    """Лучшие совпадения по товарам/услугам; категория — уточняющий бонус."""
+    return _select_matches(_scored_matches(item_type, name, category))
+
+
+def find_candidates(
+    item_type: str, name: str, category: str = "", top: int = 3
+) -> list[dict]:
+    """Возвращает лучших кандидатов каталога для подсказок админу."""
+    name = _normalize_name(name)
+    if not name or top <= 0:
+        return []
+    types = ["product", "service"] if item_type not in ("product", "service") else [item_type]
+    cat = _normalize_category(category)
+    scored = []
+    for kind in types:
+        table = _table(kind)
+        rows = db.execute(f"select * from {table}").fetchall()
+        for row in rows:
+            raw = _match_score(name, row["name"])
+            if raw < CANDIDATE_THRESHOLD:
+                continue
+            bonus = 0
+            if (
+                cat != "другое"
+                and row["active"]
+                and _normalize_category(row["category"] or "") == cat
+            ):
+                bonus = CATEGORY_BONUS
+            scored.append((raw + bonus, raw, row["active"], kind, row))
+    scored.sort(key=lambda item: (-item[0], -item[1], not item[2], item[4]["id"]))
+    return [
+        {
+            "id": row["id"],
+            "kind": kind,
+            "name": row["name"],
+            "category": row["category"] or "другое",
+            "price": row["price"],
+            "active": bool(row["active"]),
+            "score": raw,
+        }
+        for _, raw, active, kind, row in scored[:top]
+    ]
+
+
+def analyze_command(parsed: dict) -> dict:
+    """Добавляет к разобранной команде кандидатов, уверенность и can_apply."""
+    if not isinstance(parsed, dict):
+        return {"candidates": [], "confidence": 0, "can_apply": False}
+    action = parsed.get("action")
+    item_type = parsed.get("item_type")
+    if item_type not in TYPE_LABELS:
+        item_type = "unknown"
+    name = _normalize_name(parsed.get("name", ""))
+    candidates = find_candidates(item_type, name, parsed.get("category", ""))
+    confidence = candidates[0]["score"] if candidates else 0
+    if action not in ACTION_LABELS or action == "unknown" or not name:
+        can_apply = False
+    elif action in ("delete", "update"):
+        can_apply = confidence >= MATCH_THRESHOLD
+    else:  # publish: можно и новую позицию создать
+        can_apply = True
+    return {
+        "candidates": candidates,
+        "confidence": confidence,
+        "can_apply": can_apply,
+    }
+
+
+def with_candidate(parsed: dict, kind: str, candidate_id) -> dict:
+    """Подставляет в команду выбранного админом кандидата из каталога."""
+    if kind not in ("product", "service"):
+        raise AiError("Некорректный тип кандидата")
+    try:
+        candidate_id = int(candidate_id)
+    except (TypeError, ValueError):
+        raise AiError("Некорректный номер кандидата") from None
+    table = _table(kind)
+    row = db.execute(f"select * from {table} where id=?", (candidate_id,)).fetchone()
+    if not row:
+        raise AiError("Кандидат не найден")
+    updated = dict(parsed)
+    updated["item_type"] = kind
+    updated["name"] = row["name"]
+    updated["category"] = row["category"] or "другое"
+    return updated
 
 
 def _result(
@@ -409,7 +685,7 @@ def apply_command(parsed: dict) -> dict:
             category=category,
         )
 
-    matches = _filter_by_category(_find_listings(item_type, name), category)
+    matches = _find_listings(item_type, name, category)
     if len(matches) > 1:
         return _ambiguous(action, matches)
     if item_type == "unknown" and len(matches) == 1:

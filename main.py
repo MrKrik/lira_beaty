@@ -7,12 +7,50 @@ from pathlib import Path
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher
-from aiogram.types import MenuButtonWebApp, WebAppInfo
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    MenuButtonWebApp,
+    WebAppInfo,
+)
 
 from api import create_app
-from config import API_BASE_URL, PORT, TOKEN, WEBAPP_URL
+from config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
 from database import init_db
 from handlers import setup_routers
+
+DEFAULT_COMMANDS = [
+    BotCommand(command="start", description="Записаться онлайн"),
+]
+
+# Видны только админам из ADMIN_IDS (в личном чате с ботом).
+ADMIN_COMMANDS = [
+    BotCommand(command="admin", description="Ссылка на админ-панель"),
+    BotCommand(command="bookings", description="Активные записи"),
+    BotCommand(command="health", description="Проверка сервисов"),
+    BotCommand(command="addservice", description="Добавить услугу"),
+    BotCommand(command="addpromo", description="Создать промокод"),
+    BotCommand(command="delpromo", description="Отключить промокод"),
+    BotCommand(command="promos", description="Список промокодов"),
+]
+
+
+async def setup_commands(bot: Bot) -> None:
+    """Публикует команды в синем меню Telegram для всех и отдельно для админов."""
+    await bot.set_my_commands(DEFAULT_COMMANDS, scope=BotCommandScopeDefault())
+    for admin_id in ADMINS:
+        try:
+            await bot.set_my_commands(
+                DEFAULT_COMMANDS + ADMIN_COMMANDS,
+                scope=BotCommandScopeChat(chat_id=admin_id),
+            )
+        except Exception as exc:
+            # Админ ещё ни разу не открывал чат с ботом — команды появятся
+            # после следующего запуска, когда чат уже существует.
+            logging.warning(
+                "Не удалось задать команды для админа %s: %s", admin_id, exc
+            )
 
 
 def write_client_config(static_dir: Path) -> None:
@@ -41,6 +79,7 @@ async def main() -> None:
     await bot.set_chat_menu_button(
         menu_button=MenuButtonWebApp(text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL))
     )
+    await setup_commands(bot)
     try:
         await dp.start_polling(bot)
     finally:

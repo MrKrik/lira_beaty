@@ -15,13 +15,16 @@ from ai_commands import (
     ACTION_LABELS,
     TYPE_LABELS,
     AiError,
+    analyze_command,
     apply_command,
+    build_system_prompt,
     cancel_pending,
     create_pending,
     format_parsed,
     get_pending,
     parse_command,
     pop_pending,
+    with_candidate,
 )
 from config import ADMINS
 from handlers.filters import admin_only
@@ -29,23 +32,61 @@ from handlers.filters import admin_only
 router = Router()
 
 
-def _keyboard(pending_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+def _keyboard(
+    pending_id: str,
+    candidates: list | None = None,
+    *,
+    confirm: bool = True,
+) -> InlineKeyboardMarkup:
+    rows = []
+    for candidate in candidates or []:
+        code = "p" if candidate["kind"] == "product" else "s"
+        label = (
+            ("Товар" if code == "p" else "Услуга")
+            + f": {candidate['name']}"
+            + ("" if candidate["active"] else " (скрыт)")
+            + f" · {candidate['score']}%"
+        )
+        if len(label) > 60:
+            label = label[:59] + "…"
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text="✅ Подтвердить", callback_data=f"ai:confirm:{pending_id}"
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отмена", callback_data=f"ai:cancel:{pending_id}"
-                ),
+                    text=label,
+                    callback_data=f"ai:pick:{pending_id}:{code}:{candidate['id']}",
+                )
             ]
-        ]
+        )
+    last = []
+    if confirm:
+        last.append(
+            InlineKeyboardButton(
+                text="✅ Подтвердить", callback_data=f"ai:confirm:{pending_id}"
+            )
+        )
+    last.append(
+        InlineKeyboardButton(
+            text="❌ Отмена", callback_data=f"ai:cancel:{pending_id}"
+        )
     )
+    rows.append(last)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _parsed_block(parsed: dict) -> str:
     return f"<pre>{html.escape(format_parsed(parsed))}</pre>"
+
+
+def _candidates_block(candidates: list[dict]) -> str:
+    lines = []
+    for candidate in candidates:
+        kind_label = TYPE_LABELS.get(candidate["kind"], candidate["kind"])
+        hidden = "" if candidate["active"] else " (скрыт)"
+        lines.append(
+            f"• {html.escape(kind_label)} «{html.escape(candidate['name'])}»"
+            f"{hidden} — {candidate['score']}%"
+        )
+    return "\n\nПохожие позиции каталога:\n" + "\n".join(lines)
 
 
 @router.message(admin_only, F.text)
@@ -59,7 +100,11 @@ async def ai_text(m: Message):
     except Exception:
         pass
     try:
-        parsed = await asyncio.to_thread(parse_command, text)
+        # Каталог для промпта читаем из SQLite в основном потоке (см. database.db).
+        system_prompt = build_system_prompt(text)
+        parsed = await asyncio.to_thread(
+            parse_command, text, system_prompt=system_prompt
+        )
     except AiError as exc:
         return await m.answer(
             f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
@@ -86,25 +131,60 @@ async def ai_text(m: Message):
             parse_mode="HTML",
         )
 
-    await m.answer(
+    analysis = analyze_command(parsed)
+    candidates = analysis["candidates"]
+    confidence = analysis["confidence"]
+    suggest = candidates if candidates and confidence < 85 else []
+    extra = _candidates_block(suggest) if suggest else ""
+    header = (
         "🧠 <b>Разобрано нейросетью</b>\n"
         f"{_parsed_block(parsed)}\n"
         f"Тип: <b>{html.escape(type_label)}</b> · "
         f"категория: <b>{html.escape(category)}</b>\n"
-        f"Действие: <b>{html.escape(label)}</b>\n\n"
+        f"Действие: <b>{html.escape(label)}</b>"
+    )
+    if suggest:
+        header += f"\nСовпадение с каталогом: <b>{confidence}%</b>"
+
+    if not analysis["can_apply"]:
+        if not candidates:
+            cancel_pending(pending_id)
+            return await m.answer(
+                f"{header}\n\n"
+                "Похожих позиций в каталоге не найдено — изменения не применены. "
+                "Уточните название.",
+                parse_mode="HTML",
+            )
+        return await m.answer(
+            f"{header}{extra}\n\n"
+            "Совпадение неуверенное — выберите подходящую позицию или отмените.",
+            reply_markup=_keyboard(pending_id, suggest, confirm=False),
+            parse_mode="HTML",
+        )
+
+    await m.answer(
+        f"{header}{extra}\n\n"
         "Подтвердить изменение каталога?",
-        reply_markup=_keyboard(pending_id),
+        reply_markup=_keyboard(pending_id, suggest),
         parse_mode="HTML",
     )
 
 
 @router.callback_query(F.data.startswith("ai:"))
 async def ai_decision(cq: CallbackQuery):
-    parts = (cq.data or "").split(":", 2)
-    if len(parts) != 3:
+    parts = (cq.data or "").split(":")
+    if len(parts) < 3 or parts[0] != "ai":
         return await cq.answer("Некорректная команда", show_alert=True)
 
-    _, decision, pending_id = parts
+    _, decision, pending_id = parts[0], parts[1], parts[2]
+    kind_code = candidate_raw = None
+    if decision == "pick":
+        if len(parts) != 5:
+            return await cq.answer("Некорректная команда", show_alert=True)
+        kind_code, candidate_raw = parts[3], parts[4]
+    elif len(parts) != 3 or decision not in ("confirm", "cancel"):
+        return await cq.answer("Неизвестное действие", show_alert=True)
+
     item = get_pending(pending_id)
     if not item or item["source"] != "telegram":
         return await cq.answer(
@@ -116,7 +196,17 @@ async def ai_decision(cq: CallbackQuery):
     if item["user_id"] != cq.from_user.id:
         return await cq.answer("Эта заявка создана другим админом", show_alert=True)
 
-    parsed_block = _parsed_block(item["parsed"])
+    parsed = item["parsed"]
+    if decision == "pick":
+        kind = {"p": "product", "s": "service"}.get(kind_code)
+        if not kind:
+            return await cq.answer("Неизвестный тип кандидата", show_alert=True)
+        try:
+            parsed = with_candidate(parsed, kind, candidate_raw)
+        except AiError as exc:
+            return await cq.answer(str(exc), show_alert=True)
+
+    parsed_block = _parsed_block(parsed)
 
     if decision == "cancel":
         cancel_pending(pending_id)
@@ -128,12 +218,9 @@ async def ai_decision(cq: CallbackQuery):
             )
         return await cq.answer("Отменено")
 
-    if decision != "confirm":
-        return await cq.answer("Неизвестное действие", show_alert=True)
-
     pop_pending(pending_id)
     try:
-        result = apply_command(item["parsed"])
+        result = apply_command(parsed)
     except Exception as exc:
         if cq.message:
             await cq.message.edit_text(
@@ -150,6 +237,6 @@ async def ai_decision(cq: CallbackQuery):
             parse_mode="HTML",
         )
     await cq.answer(
-        "Готово" if result["ok"] else "Не применено",
-        show_alert=not result["ok"],
+        "Выбрано и применено" if decision == "pick" else "Готово",
+        show_alert=False if result["ok"] else True,
     )
