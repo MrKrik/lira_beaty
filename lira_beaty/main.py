@@ -15,10 +15,10 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from .api import create_app
-from .config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
-from .database import init_db
-from .handlers import setup_routers
+from .web.app import create_app
+from .infrastructure.config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
+from .infrastructure.database import init_db
+from .bot.handlers import setup_routers
 
 DEFAULT_COMMANDS = [
     BotCommand(command="start", description="Записаться онлайн"),
@@ -68,7 +68,7 @@ async def main() -> None:
     dp = Dispatcher()
     setup_routers(dp)
 
-    static_dir = Path(__file__).parent / "static"
+    static_dir = Path(__file__).parent / "web" / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
     write_client_config(static_dir)
 

@@ -1,0 +1,113 @@
+"""HTTP API AI-ассистента для админ-панели."""
+
+import asyncio
+
+from aiohttp import web
+
+from ..integrations.ai_commands import (
+    ACTION_LABELS,
+    TYPE_LABELS,
+    AiError,
+    analyze_command,
+    apply_command,
+    build_system_prompt,
+    cancel_pending,
+    create_pending,
+    get_pending,
+    parse_command,
+    pop_pending,
+    with_candidate,
+)
+from ..infrastructure.config import OLLAMA_MODEL
+
+
+def _err(message: str, status: int = 400) -> web.Response:
+    """Локальный ответ об ошибке: не импортируем api.errors, чтобы избежать цикла."""
+    return web.json_response({"error": message}, status=status)
+
+
+async def _json_body(request: web.Request) -> dict | None:
+    try:
+        body = await request.json()
+    except Exception:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def ai_parse(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    if body is None:
+        return _err("Некорректный JSON")
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return _err("Введите текст команды")
+    if len(text) > 1000:
+        return _err("Команда слишком длинная (максимум 1000 символов)")
+
+    try:
+        # Каталог для промпта читаем из SQLite в основном потоке (см. database.db).
+        system_prompt = build_system_prompt(text)
+        parsed = await asyncio.to_thread(
+            parse_command, text, system_prompt=system_prompt
+        )
+    except AiError as exc:
+        return web.json_response({"error": str(exc)}, status=503)
+    except Exception as exc:
+        return web.json_response(
+            {"error": f"Не удалось разобрать команду: {exc}"}, status=500
+        )
+
+    analysis = analyze_command(parsed)
+    pending_id = create_pending(parsed, source="web", text=text)
+    return web.json_response(
+        {
+            "id": pending_id,
+            "parsed": parsed,
+            "action": parsed["action"],
+            "action_label": ACTION_LABELS.get(parsed["action"], parsed["action"]),
+            "item_type": parsed["item_type"],
+            "item_type_label": TYPE_LABELS.get(
+                parsed["item_type"], parsed["item_type"]
+            ),
+            "category": parsed["category"],
+            "can_apply": analysis["can_apply"],
+            "confidence": analysis["confidence"],
+            "candidates": analysis["candidates"],
+            "model": OLLAMA_MODEL,
+        }
+    )
+
+
+async def ai_confirm(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    pending_id = body.get("id") if body else None
+    item = get_pending(pending_id) if isinstance(pending_id, str) else None
+    if not item or item["source"] != "web":
+        return _err("Заявка не найдена или истекла", 404)
+    parsed = item["parsed"]
+    choice = body.get("choice") if body else None
+    if choice is not None:
+        if not isinstance(choice, dict):
+            return _err("Некорректный выбор кандидата")
+        try:
+            parsed = with_candidate(parsed, choice.get("kind"), choice.get("id"))
+        except AiError as exc:
+            return _err(str(exc))
+    pop_pending(pending_id)
+    try:
+        result = apply_command(parsed)
+    except Exception as exc:
+        return web.json_response(
+            {"ok": False, "message": f"Не удалось применить команду: {exc}"}, status=500
+        )
+    return web.json_response(result)
+
+
+async def ai_cancel(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    pending_id = body.get("id") if body else None
+    item = get_pending(pending_id) if isinstance(pending_id, str) else None
+    if not item or item["source"] != "web":
+        return _err("Заявка не найдена или истекла", 404)
+    cancel_pending(pending_id)
+    return web.json_response({"ok": True, "message": "Действие отменено."})

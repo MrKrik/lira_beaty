@@ -6,7 +6,7 @@
 
 import sys
 
-from lira_beaty.ai_commands import format_parsed, parse_command
+from lira_beaty.integrations.ai_commands import format_parsed, parse_command
 
 
 def main() -> None:
