@@ -4,7 +4,7 @@
 а сборка приложения находится в main.py.
 """
 
-from main import run
+from lira_beaty.main import run
 
 if __name__ == "__main__":
     run()

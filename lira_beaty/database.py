@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from config import DB_PATH
+from .config import DB_PATH
 
 db = sqlite3.connect(DB_PATH)
 db.row_factory = sqlite3.Row

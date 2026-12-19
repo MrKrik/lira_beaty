@@ -6,7 +6,7 @@ import json
 import time
 from urllib.parse import parse_qsl
 
-from config import TOKEN
+from .config import TOKEN
 
 
 def verify_init_data(init: str):

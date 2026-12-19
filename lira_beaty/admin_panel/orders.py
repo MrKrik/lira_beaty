@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from aiohttp import web
 
-from config import (
+from ..config import (
     API_BASE_URL,
     CLOSE_HOUR,
     CURRENCY,
@@ -17,7 +17,7 @@ from config import (
     SYMBOL,
     WEBAPP_URL,
 )
-from database import db
+from ..database import db
 
 BASE_QUERY = (
     "from bookings b "

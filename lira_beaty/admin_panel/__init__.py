@@ -2,18 +2,18 @@
 
 from aiohttp import web
 
-from admin_panel.ai import ai_cancel, ai_confirm, ai_parse
-from admin_panel.auth import admin_auth_middleware, login, logout, session
-from admin_panel.calendar import (
+from .ai import ai_cancel, ai_confirm, ai_parse
+from .auth import admin_auth_middleware, login, logout, session
+from .calendar import (
     booking_create,
     booking_update,
     calendar_list,
     services_list,
 )
-from admin_panel.health import health, invoice_check
-from admin_panel.orders import cancel_order, order_detail, orders, overview
-from admin_panel.pages import admin_page
-from admin_panel.products import product_create, product_update, products_list
+from .health import health, invoice_check
+from .orders import cancel_order, order_detail, orders, overview
+from .pages import admin_page
+from .products import product_create, product_update, products_list
 
 
 def setup_admin_routes(app: web.Application) -> None:

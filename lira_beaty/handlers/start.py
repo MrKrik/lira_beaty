@@ -4,7 +4,7 @@ from aiogram import Router
 from aiogram.filters import CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
-from config import SALON, WEBAPP_URL
+from ..config import SALON, WEBAPP_URL
 
 router = Router()
 

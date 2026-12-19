@@ -5,9 +5,9 @@ import time
 
 from aiohttp import ContentTypeError, web
 
-from api.errors import err
-from auth import verify_init_data
-from database import db
+from .errors import err
+from ..auth import verify_init_data
+from ..database import db
 
 
 async def api_test_purchase(req):

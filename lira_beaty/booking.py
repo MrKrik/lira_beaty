@@ -3,8 +3,8 @@
 import time
 from datetime import date, datetime, timedelta
 
-from config import CLOSE_HOUR, CURRENCY, DAYS_AHEAD, HOLD_SECONDS, OPEN_HOUR
-from database import db
+from .config import CLOSE_HOUR, CURRENCY, DAYS_AHEAD, HOLD_SECONDS, OPEN_HOUR
+from .database import db
 
 
 def amount(price: int) -> int:

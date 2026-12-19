@@ -41,7 +41,7 @@ ollama serve
 2. Запустите backend: `python bot.py`.
 3. Откройте папку `static` через Live Server на порту `5500`.
 
-При запуске `bot.py` автоматически создаёт `static/config.js` из `API_BASE_URL`. HTML читает этот конфиг, поэтому адрес API не нужно прописывать в `index.html`.
+При запуске `bot.py` автоматически создаёт `lira_beaty/static/config.js` из `API_BASE_URL`. HTML читает этот конфиг, поэтому адрес API не нужно прописывать в `lira_beaty/static/index.html`.
 
 ### Отдельный запуск админ-панели
 
@@ -81,7 +81,7 @@ python launcher.py
 
 ### Вариант A — один туннель (проще)
 
-Backend сам раздаёт `static/index.html` на `/`, поэтому достаточно одного туннеля к порту `8080`:
+Backend сам раздаёт `lira_beaty/static/index.html` на `/`, поэтому достаточно одного туннеля к порту `8080`:
 
 ```env
 WEBAPP_URL=https://lira-backend.tuna.am
@@ -89,7 +89,7 @@ API_BASE_URL=https://lira-backend.tuna.am
 CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
 ```
 
-Запустите `python bot.py`, поднимите туннель tuna к порту `8080` и откройте `https://lira-backend.tuna.am/` как Mini App. `static/config.js` создастся автоматически.
+Запустите `python bot.py`, поднимите туннель tuna к порту `8080` и откройте `https://lira-backend.tuna.am/` как Mini App. `lira_beaty/static/config.js` создастся автоматически.
 
 ### Вариант B — отдельный frontend-туннель (Live Server)
 
@@ -101,14 +101,14 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
    API_BASE_URL=https://lira-backend.tuna.am
    CORS_ALLOWED_ORIGINS=https://lira-frontend.tuna.am
    ```
-2. Создайте файл `static/config.local.js` из шаблона:
+2. Создайте файл `lira_beaty/static/config.local.js` из шаблона:
    ```bash
    # Windows
    copy static\config.local.example.js static\config.local.js
    # macOS / Linux
-   cp static/config.local.example.js static/config.local.js
+   cp lira_beaty/static/config.local.example.js lira_beaty/static/config.local.js
    ```
-3. В `static/config.local.js` подставьте адрес backend-туннеля:
+3. В `lira_beaty/static/config.local.js` подставьте адрес backend-туннеля:
    ```js
    window.APP_CONFIG = Object.assign(window.APP_CONFIG || {}, {
      API_BASE: "https://lira-backend.tuna.am",
@@ -116,7 +116,7 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
    ```
 4. Перезапустите `bot.py`, обновите страницу frontend-туннеля.
 
-`static/config.js` генерируется ботом из `API_BASE_URL` и перезаписывается при каждом запуске. `static/config.local.js` бот не трогает, он загружается после `config.js` и переопределяет `API_BASE`; файл добавлен в `.gitignore`. Если backend и frontend используют один и тот же туннель, `config.local.js` не нужен.
+`lira_beaty/static/config.js` генерируется ботом из `API_BASE_URL` и перезаписывается при каждом запуске. `lira_beaty/static/config.local.js` бот не трогает, он загружается после `config.js` и переопределяет `API_BASE`; файл добавлен в `.gitignore`. Если backend и frontend используют один и тот же туннель, `config.local.js` не нужен.
 
 ## Проверка
 Откройте `API_BASE_URL/api/services`. Должен вернуться JSON с полями `services` и `categories`. Категории также доступны через `GET /api/categories`, а фильтрация — через `?category=...` у `/api/services` и `/api/products`.
@@ -160,12 +160,13 @@ API панели для этих разделов: `GET/POST /admin/api/products
 ## Архитектура
 
 ```
-config.py            — настройки из .env
-database.py          — подключение к SQLite, схема и стартовые каталоги услуг и товаров
-booking.py           — доменная логика: слоты, промокоды, суммы, проверка оплаты
-ai_commands.py       — AI-ассистент: промпт с каталогом, разбор и сопоставление названий, кандидаты, подтверждение, изменения товаров и услуг
-auth.py              — проверка подписи initData Telegram
-api/                 — HTTP API для Mini App
+lira_beaty/
+  config.py          — настройки из .env
+  database.py        — подключение к SQLite, схема и стартовые каталоги услуг и товаров
+  booking.py         — доменная логика: слоты, промокоды, суммы, проверка оплаты
+  ai_commands.py     — AI-ассистент: промпт с каталогом, разбор и сопоставление названий, кандидаты, подтверждение, изменения товаров и услуг
+  auth.py            — проверка подписи initData Telegram
+  api/               — HTTP API для Mini App
   __init__.py        — сборка aiohttp-приложения и маршруты
   middleware.py      — CORS
   errors.py          — единый формат ошибок
@@ -174,7 +175,7 @@ api/                 — HTTP API для Mini App
   profile.py         — /api/profile, история записей и покупок
   checkout.py        — /api/promo, обычная и тестовая запись
   orders.py          — тестовые покупки товаров без оплаты
-admin_panel/         — веб-админ-панель /admin
+  admin_panel/       — веб-админ-панель /admin
   __init__.py        — регистрация маршрутов панели и create_admin_app()
   auth.py            — вход по паролю, cookie-сессия, защита /admin/api/*
   orders.py          — обзор статистики, список/карточка заказов, отмена
@@ -184,7 +185,7 @@ admin_panel/         — веб-админ-панель /admin
   health.py          — проверки работоспособности и тестовый счёт
   pages.py           — раздача admin.html
   admin.html         — интерфейс панели
-handlers/            — Telegram-бот
+  handlers/          — Telegram-бот
   __init__.py        — регистрация роутеров
   filters.py         — доступ только для админов
   start.py           — /start
@@ -198,10 +199,10 @@ admin_server.py      — отдельный запуск только админ
 bot.py               — совместимая точка входа: python bot.py
 launcher.py          — графическая панель запуска (Tkinter): всё приложение или компоненты по отдельности
 start_gui.bat        — запуск панели двойным кликом в Windows (через pythonw, без консоли)
-static/index.html    — Mini App с отдельными разделами услуг и товаров, календарём записи и корзиной
-static/config.js     — генерируемый при запуске клиентский конфиг с адресом API
-static/config.local.example.js — шаблон ручного конфига для frontend-туннеля tuna
-static/config.local.js — локальный override API_BASE (создаётся вручную, в .gitignore)
+  static/index.html  — Mini App с отдельными разделами услуг и товаров, календарём записи и корзиной
+  static/config.js   — генерируемый при запуске клиентский конфиг с адресом API
+  static/config.local.example.js — шаблон ручного конфига для frontend-туннеля tuna
+  static/config.local.js — локальный override API_BASE (создаётся вручную, в .gitignore)
 tests/               — unittest: слоты, тестовые действия, AI-команды и кандидаты, веб-API ассистента, админ-панель (товары, календарь, отдельный запуск), панель запуска и отдельные серверы
 test.py              — быстрая проверка разбора команды моделью
 .env.example         — пример конфигурации без секретов

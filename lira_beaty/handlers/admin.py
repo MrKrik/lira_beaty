@@ -6,10 +6,10 @@ from aiogram import Bot, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from admin_panel.health import collect_health
-from config import ADMIN_PASSWORD, API_BASE_URL, SYMBOL
-from database import db
-from handlers.filters import admin_only
+from ..admin_panel.health import collect_health
+from ..config import ADMIN_PASSWORD, API_BASE_URL, SYMBOL
+from ..database import db
+from .filters import admin_only
 
 router = Router()
 

@@ -15,8 +15,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from config import AI_PENDING_TTL, OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_TIMEOUT, SYMBOL
-from database import db
+from .config import AI_PENDING_TTL, OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_TIMEOUT, SYMBOL
+from .database import db
 
 try:
     import ollama

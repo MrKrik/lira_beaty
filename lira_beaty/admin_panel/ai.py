@@ -4,7 +4,7 @@ import asyncio
 
 from aiohttp import web
 
-from ai_commands import (
+from ..ai_commands import (
     ACTION_LABELS,
     TYPE_LABELS,
     AiError,
@@ -18,7 +18,7 @@ from ai_commands import (
     pop_pending,
     with_candidate,
 )
-from config import OLLAMA_MODEL
+from ..config import OLLAMA_MODEL
 
 
 def _err(message: str, status: int = 400) -> web.Response:

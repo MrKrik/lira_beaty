@@ -15,10 +15,10 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from api import create_app
-from config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
-from database import init_db
-from handlers import setup_routers
+from .api import create_app
+from .config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
+from .database import init_db
+from .handlers import setup_routers
 
 DEFAULT_COMMANDS = [
     BotCommand(command="start", description="Записаться онлайн"),

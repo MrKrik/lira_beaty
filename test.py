@@ -1,13 +1,7 @@
-"""Демонстрация разбора команды нейросетью.
+"""Совместимая точка входа для проверки AI-ассистента."""
 
-Запуск: python test.py
-        python test.py "Добавь услугу маникюр за 2000"
-"""
+from scripts.check_ai import main
 
-import sys
-
-from ai_commands import format_parsed, parse_command
 
 if __name__ == "__main__":
-    text = " ".join(sys.argv[1:]) or "Выложи кабель за 500 рублей"
-    print(format_parsed(parse_command(text)))
+    main()

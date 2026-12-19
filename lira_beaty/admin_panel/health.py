@@ -10,9 +10,9 @@ from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
 
-from ai_commands import check_ollama
-from booking import amount, free_slots
-from config import (
+from ..ai_commands import check_ollama
+from ..booking import amount, free_slots
+from ..config import (
     API_BASE_URL,
     CLOSE_HOUR,
     CURRENCY,
@@ -26,7 +26,7 @@ from config import (
     SYMBOL,
     WEBAPP_URL,
 )
-from database import db
+from ..database import db
 
 STATIC_DIR = Path(__file__).parent.parent / "static"
 API_BASE_RE = re.compile(r"""(?:API_BASE|["']API_BASE["'])\s*:\s*["']([^"']+)["']""")

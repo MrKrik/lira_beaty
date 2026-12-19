@@ -4,20 +4,20 @@ from pathlib import Path
 
 from aiohttp import web
 
-from api.catalog import (
+from .catalog import (
     api_availability,
     api_categories,
     api_products,
     api_services,
     api_slots,
 )
-from api.checkout import api_book, api_promo, api_test_booking
-from api.middleware import cors_middleware
-from api.orders import api_test_purchase
-from api.pages import index
-from api.profile import api_profile
-from admin_panel import setup_admin_routes
-from admin_panel.auth import admin_auth_middleware
+from .checkout import api_book, api_promo, api_test_booking
+from .middleware import cors_middleware
+from .orders import api_test_purchase
+from .pages import index
+from .profile import api_profile
+from ..admin_panel import setup_admin_routes
+from ..admin_panel.auth import admin_auth_middleware
 
 
 def create_app(bot, static_dir: Path) -> web.Application:

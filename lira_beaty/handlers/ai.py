@@ -11,7 +11,7 @@ from aiogram.types import (
     Message,
 )
 
-from ai_commands import (
+from ..ai_commands import (
     ACTION_LABELS,
     TYPE_LABELS,
     AiError,
@@ -26,8 +26,8 @@ from ai_commands import (
     pop_pending,
     with_candidate,
 )
-from config import ADMINS
-from handlers.filters import admin_only
+from ..config import ADMINS
+from .filters import admin_only
 
 router = Router()
 

@@ -2,7 +2,7 @@
 
 from aiogram import Dispatcher
 
-from handlers import admin, ai, payments, start
+from . import admin, ai, payments, start
 
 
 def setup_routers(dp: Dispatcher) -> None:

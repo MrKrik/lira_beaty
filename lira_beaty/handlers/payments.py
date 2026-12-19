@@ -5,9 +5,9 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.types import Message, PreCheckoutQuery
 
-from booking import payment_allowed
-from config import ADMINS, HOLD_SECONDS, SYMBOL
-from database import db
+from ..booking import payment_allowed
+from ..config import ADMINS, HOLD_SECONDS, SYMBOL
+from ..database import db
 
 router = Router()
 

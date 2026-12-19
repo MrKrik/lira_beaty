@@ -4,10 +4,10 @@ from datetime import date, timedelta
 
 from aiohttp import web
 
-from api.errors import err
-from booking import free_slots
-from config import DAYS_AHEAD, SALON, SYMBOL
-from database import db
+from .errors import err
+from ..booking import free_slots
+from ..config import DAYS_AHEAD, SALON, SYMBOL
+from ..database import db
 
 
 def _categories(rows: list, key: str = "category") -> list[dict]:

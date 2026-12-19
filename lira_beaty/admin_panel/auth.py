@@ -6,7 +6,7 @@ import time
 
 from aiohttp import web
 
-from config import (
+from ..config import (
     ADMIN_PASSWORD,
     ADMIN_SECRET,
     ADMIN_SESSION_TTL,

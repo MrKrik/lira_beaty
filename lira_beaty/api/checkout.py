@@ -8,11 +8,11 @@ from aiohttp import ContentTypeError, web
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import LabeledPrice
 
-from api.errors import err
-from auth import verify_init_data
-from booking import amount, apply_promo, free_slots
-from config import CURRENCY, PROVIDER_TOKEN, SALON
-from database import db
+from .errors import err
+from ..auth import verify_init_data
+from ..booking import amount, apply_promo, free_slots
+from ..config import CURRENCY, PROVIDER_TOKEN, SALON
+from ..database import db
 
 
 def _save_booking(user, svc, day, tm, price, promo, status):

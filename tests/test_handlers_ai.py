@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ai_commands import cancel_pending, create_pending
-from handlers import ai as ai_handler
+from lira_beaty.ai_commands import cancel_pending, create_pending
+from lira_beaty.handlers import ai as ai_handler
 
 PARSED = {
     "action": "publish",

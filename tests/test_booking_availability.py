@@ -3,7 +3,7 @@ import unittest
 from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
-import booking
+from lira_beaty import booking
 
 
 class BookingAvailabilityTests(unittest.TestCase):

@@ -4,9 +4,9 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from api.checkout import api_test_booking
-from api.orders import api_test_purchase
-from api.profile import api_profile
+from lira_beaty.api.checkout import api_test_booking
+from lira_beaty.api.orders import api_test_purchase
+from lira_beaty.api.profile import api_profile
 
 
 class JsonRequest:

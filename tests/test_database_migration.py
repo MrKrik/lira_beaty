@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-import database
+from lira_beaty import database
 
 
 class ServicesMigrationTests(unittest.TestCase):

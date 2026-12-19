@@ -2,7 +2,7 @@
 
 from aiogram.types import Message
 
-from config import ADMINS
+from ..config import ADMINS
 
 
 def admin_only(m: Message) -> bool:

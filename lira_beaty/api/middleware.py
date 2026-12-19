@@ -2,7 +2,7 @@
 
 from aiohttp import web
 
-from config import CORS_ALLOWED_ORIGINS
+from ..config import CORS_ALLOWED_ORIGINS
 
 
 @web.middleware

@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import ai_commands
+from lira_beaty import ai_commands
 
 SCHEMA = """
 create table products(
