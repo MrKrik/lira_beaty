@@ -1,0 +1,46 @@
+"""Запуск только Telegram-бота (polling), без HTTP-сервера Mini App и админки.
+
+Полезно, если веб-часть уже запущена отдельно (api_server.py) или на другом сервере.
+Порт не занимает; Telegram-бот работает с тем же .env и базой данных.
+"""
+
+import asyncio
+import logging
+
+from aiogram import Bot, Dispatcher
+from aiogram.types import MenuButtonWebApp, WebAppInfo
+
+from lira_beaty.bot.handlers import setup_routers
+from lira_beaty.infrastructure.config import TOKEN, WEBAPP_URL
+from lira_beaty.infrastructure.database import init_db
+from lira_beaty.main import setup_commands
+
+
+async def main() -> None:
+    init_db()
+    bot = Bot(TOKEN)
+    dp = Dispatcher()
+    setup_routers(dp)
+    try:
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(
+                    text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL)
+                )
+            )
+        except Exception as exc:
+            logging.warning("Не удалось установить кнопку меню: %s", exc)
+        await setup_commands(bot)
+        logging.info("Telegram-бот запущен (polling)")
+        await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
+
+
+def run() -> None:
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run()

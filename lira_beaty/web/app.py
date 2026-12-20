@@ -4,7 +4,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .catalog import (
+from .routes.catalog import (
     api_availability,
     api_categories,
     api_products,

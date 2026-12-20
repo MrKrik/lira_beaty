@@ -1,7 +1,7 @@
 .env
 *.db
-static/config.js
-static/config.local.js
+lira_beaty/web/static/config.js
+lira_beaty/web/static/config.local.js
 __pycache__/
 *.py[cod]
 .venv/

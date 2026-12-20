@@ -1,12 +1,19 @@
-"""Веб-админ-панель: заказы и проверка работоспособности."""
+"""Веб-админ-панель: заказы, товары, календарь записей и проверка работоспособности."""
 
 from aiohttp import web
 
 from .ai import ai_cancel, ai_confirm, ai_parse
 from .auth import admin_auth_middleware, login, logout, session
+from .calendar import (
+    booking_create,
+    booking_update,
+    calendar_list,
+    services_list,
+)
 from .health import health, invoice_check
 from .orders import cancel_order, order_detail, orders, overview
 from .pages import admin_page
+from .products import product_create, product_update, products_list
 
 
 def setup_admin_routes(app: web.Application) -> None:
@@ -18,8 +25,15 @@ def setup_admin_routes(app: web.Application) -> None:
             web.get("/admin/api/session", session),
             web.get("/admin/api/overview", overview),
             web.get("/admin/api/orders", orders),
+            web.post("/admin/api/orders", booking_create),
             web.get("/admin/api/orders/{booking_id}", order_detail),
+            web.put("/admin/api/orders/{booking_id}", booking_update),
             web.post("/admin/api/orders/{booking_id}/cancel", cancel_order),
+            web.get("/admin/api/products", products_list),
+            web.post("/admin/api/products", product_create),
+            web.put("/admin/api/products/{product_id}", product_update),
+            web.get("/admin/api/calendar", calendar_list),
+            web.get("/admin/api/services", services_list),
             web.get("/admin/api/health", health),
             web.post("/admin/api/health/invoice", invoice_check),
             web.post("/admin/api/ai/parse", ai_parse),

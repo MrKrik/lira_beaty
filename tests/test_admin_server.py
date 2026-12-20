@@ -1,0 +1,112 @@
+import asyncio
+import importlib
+import json
+import sqlite3
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from lira_beaty.admin import create_admin_app
+
+admin_auth = importlib.import_module("lira_beaty.admin.auth")
+admin_health = importlib.import_module("lira_beaty.admin.health")
+
+
+class AdminRoutesTests(unittest.TestCase):
+    def test_admin_app_does_not_expose_mini_app_api(self):
+        app = create_admin_app()
+        paths = {
+            route.resource.canonical
+            for route in app.router.routes()
+            if route.resource is not None
+        }
+        self.assertIn("/admin", paths)
+        self.assertIn("/admin/api/overview", paths)
+        self.assertNotIn("/api/services", paths)
+        self.assertNotIn("/api/products", paths)
+        self.assertNotIn("/api/book", paths)
+
+
+class AdminStandaloneFlowTests(unittest.TestCase):
+    def test_login_and_session_on_standalone_app(self):
+        app = create_admin_app()
+
+        with (
+            patch.object(admin_auth, "ADMIN_PASSWORD", "test-pass"),
+            patch.object(admin_auth, "API_BASE_URL", "http://localhost:8081"),
+        ):
+
+            async def flow():
+                client = TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    response = await client.get("/admin")
+                    self.assertEqual(response.status, 200)
+                    await response.text()
+
+                    response = await client.get("/admin/api/session")
+                    self.assertEqual(response.status, 401)
+
+                    response = await client.post(
+                        "/admin/api/login", json={"password": "test-pass"}
+                    )
+                    self.assertEqual(response.status, 200)
+
+                    response = await client.get("/admin/api/session")
+                    self.assertEqual(response.status, 200)
+
+                    response = await client.get("/api/services")
+                    self.assertEqual(response.status, 404)
+                finally:
+                    await client.close()
+
+            asyncio.run(flow())
+
+
+class AdminWithoutBotTests(unittest.TestCase):
+    def test_invoice_check_returns_503_without_bot(self):
+        request = SimpleNamespace(app={"bot": None})
+        response = asyncio.run(admin_health.invoice_check(request))
+        self.assertEqual(response.status, 503)
+        payload = json.loads(response.text)
+        self.assertFalse(payload["ok"])
+        self.assertIn("BOT_TOKEN", payload["error"])
+
+    def test_health_reports_missing_bot(self):
+        database = sqlite3.connect(":memory:")
+        database.row_factory = sqlite3.Row
+        database.executescript(
+            """
+            create table services(
+                id integer primary key, name text, duration int, price int,
+                category text, active int
+            );
+            create table users(id integer primary key);
+            create table promos(id integer primary key);
+            create table bookings(id integer primary key);
+            insert into services values(1, 'Тест', 60, 1000, 'другое', 1);
+            """
+        )
+        with (
+            patch.object(admin_health, "db", database),
+            patch.object(
+                admin_health,
+                "check_ollama",
+                return_value={"ok": True, "detail": "ok"},
+            ),
+            patch.object(admin_health, "free_slots", return_value=["10:00"]),
+        ):
+            report = asyncio.run(admin_health.collect_health(None))
+        database.close()
+
+        checks = {check["id"]: check for check in report["checks"]}
+        self.assertFalse(checks["telegram"]["ok"])
+        self.assertFalse(checks["updates"]["ok"])
+        self.assertTrue(checks["database"]["ok"])
+        self.assertFalse(report["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
