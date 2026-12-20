@@ -100,8 +100,9 @@ async def ai_text(m: Message):
     except Exception:
         pass
     try:
-        # Каталог для промпта читаем из SQLite в основном потоке (см. database.db).
-        system_prompt = build_system_prompt(text)
+        # Каталог для промпта читаем из PostgreSQL асинхронно, а синхронный
+        # вызов Ollama уводим в отдельный поток, чтобы не блокировать loop.
+        system_prompt = await build_system_prompt(text)
         parsed = await asyncio.to_thread(
             parse_command, text, system_prompt=system_prompt
         )
@@ -131,7 +132,7 @@ async def ai_text(m: Message):
             parse_mode="HTML",
         )
 
-    analysis = analyze_command(parsed)
+    analysis = await analyze_command(parsed)
     candidates = analysis["candidates"]
     confidence = analysis["confidence"]
     suggest = candidates if candidates and confidence < 85 else []
@@ -202,7 +203,7 @@ async def ai_decision(cq: CallbackQuery):
         if not kind:
             return await cq.answer("Неизвестный тип кандидата", show_alert=True)
         try:
-            parsed = with_candidate(parsed, kind, candidate_raw)
+            parsed = await with_candidate(parsed, kind, candidate_raw)
         except AiError as exc:
             return await cq.answer(str(exc), show_alert=True)
 
@@ -220,7 +221,7 @@ async def ai_decision(cq: CallbackQuery):
 
     pop_pending(pending_id)
     try:
-        result = apply_command(parsed)
+        result = await apply_command(parsed)
     except Exception as exc:
         if cq.message:
             await cq.message.edit_text(

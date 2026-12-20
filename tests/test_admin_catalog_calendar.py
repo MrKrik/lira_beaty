@@ -1,13 +1,17 @@
 import asyncio
 import importlib
 import json
-import sqlite3
 import time
 import unittest
 from datetime import date
 from unittest.mock import patch
 
 from lira_beaty.admin import create_admin_app
+
+try:
+    from tests._pg import TestDatabase, run
+except ImportError:  # discover -s tests
+    from _pg import TestDatabase, run
 
 products = importlib.import_module("lira_beaty.admin.products")
 calendar_mod = importlib.import_module("lira_beaty.admin.calendar")
@@ -29,39 +33,6 @@ class JsonRequest:
 
 def payload(response):
     return json.loads(response.text)
-
-
-def products_database():
-    database = sqlite3.connect(":memory:")
-    database.row_factory = sqlite3.Row
-    database.executescript(
-        """
-        create table products(
-            id integer primary key,
-            name text not null,
-            category text not null,
-            price int not null,
-            old_price int,
-            emoji text not null,
-            description text not null,
-            sale text,
-            active int not null default 1
-        );
-        insert into products values(
-            1, 'Крем для рук «Шёлк»', 'Уход', 890, 1090, '🧴',
-            'Питание и мягкость', 'Хит', 1
-        );
-        insert into products values(
-            2, 'Шампунь Balance', 'Волосы', 1290, null, '🫧',
-            'Деликатное очищение', null, 1
-        );
-        insert into products values(
-            3, 'Скрытый товар', 'Аксессуары', 100, null, '📦',
-            '', null, 0
-        );
-        """
-    )
-    return database
 
 
 class AdminRoutesTests(unittest.TestCase):
@@ -87,16 +58,25 @@ class AdminRoutesTests(unittest.TestCase):
 
 class ProductsTests(unittest.TestCase):
     def setUp(self):
-        self.database = products_database()
-        self.patcher = patch.object(products, "db", self.database)
-        self.patcher.start()
-
-    def tearDown(self):
-        self.patcher.stop()
-        self.database.close()
+        self.db = TestDatabase()
+        self.db.start()
+        self.addCleanup(self.db.stop)
+        self.db.seed(
+            "insert into products(id, name, category, price, old_price, emoji, "
+            "description, sale, active) values "
+            "(1, 'Крем для рук «Шёлк»', 'Уход', 890, 1090, '🧴', "
+            "'Питание и мягкость', 'Хит', 1)",
+            "insert into products(id, name, category, price, old_price, emoji, "
+            "description, sale, active) values "
+            "(2, 'Шампунь Balance', 'Волосы', 1290, null, '🫧', "
+            "'Деликатное очищение', null, 1)",
+            "insert into products(id, name, category, price, old_price, emoji, "
+            "description, sale, active) values "
+            "(3, 'Скрытый товар', 'Аксессуары', 100, null, '📦', '', null, 0)",
+        )
 
     def test_list_returns_all_products_with_active_first(self):
-        response = asyncio.run(products.products_list(JsonRequest()))
+        response = run(products.products_list(JsonRequest()))
         self.assertEqual(response.status, 200)
         data = payload(response)
         self.assertEqual(data["total"], 3)
@@ -115,7 +95,7 @@ class ProductsTests(unittest.TestCase):
             "sale": "−10%",
             "active": 0,
         }
-        response = asyncio.run(
+        response = run(
             products.product_update(
                 JsonRequest(body, match_info={"product_id": "1"})
             )
@@ -130,14 +110,12 @@ class ProductsTests(unittest.TestCase):
         self.assertEqual(item["sale"], "−10%")
         self.assertEqual(item["active"], 0)
 
-        row = self.database.execute(
-            "select * from products where id=1"
-        ).fetchone()
+        row = self.db.one("select * from products where id=1")
         self.assertEqual(row["name"], "Крем для тела")
         self.assertEqual(row["active"], 0)
 
     def test_partial_update_keeps_other_fields(self):
-        response = asyncio.run(
+        response = run(
             products.product_update(
                 JsonRequest({"price": 1000}, match_info={"product_id": "2"})
             )
@@ -149,7 +127,7 @@ class ProductsTests(unittest.TestCase):
         self.assertEqual(item["old_price"], None)
 
     def test_clearing_old_price_and_sale(self):
-        response = asyncio.run(
+        response = run(
             products.product_update(
                 JsonRequest(
                     {"old_price": None, "sale": ""},
@@ -175,7 +153,7 @@ class ProductsTests(unittest.TestCase):
         ]
         for body, fragment in cases:
             with self.subTest(body=body):
-                response = asyncio.run(
+                response = run(
                     products.product_update(
                         JsonRequest(body, match_info={"product_id": "1"})
                     )
@@ -183,34 +161,32 @@ class ProductsTests(unittest.TestCase):
                 self.assertEqual(response.status, 400)
                 self.assertIn(fragment, payload(response)["error"])
 
-        row = self.database.execute(
-            "select name, price, active from products where id=1"
-        ).fetchone()
+        row = self.db.one("select name, price, active from products where id=1")
         self.assertEqual(row["name"], "Крем для рук «Шёлк»")
         self.assertEqual(row["price"], 890)
         self.assertEqual(row["active"], 1)
 
     def test_update_missing_product_and_bad_json(self):
-        response = asyncio.run(
+        response = run(
             products.product_update(
                 JsonRequest({"price": 10}, match_info={"product_id": "999"})
             )
         )
         self.assertEqual(response.status, 404)
 
-        response = asyncio.run(
+        response = run(
             products.product_update(JsonRequest(match_info={"product_id": "1"}))
         )
         self.assertEqual(response.status, 400)
         self.assertIn("JSON", payload(response)["error"])
 
-        response = asyncio.run(
+        response = run(
             products.product_create(JsonRequest(body=["not", "object"]))
         )
         self.assertEqual(response.status, 400)
 
     def test_create_product_with_defaults(self):
-        response = asyncio.run(
+        response = run(
             products.product_create(
                 JsonRequest({"name": "Новый товар", "category": "Уход", "price": 500})
             )
@@ -224,9 +200,7 @@ class ProductsTests(unittest.TestCase):
         self.assertIsNone(item["old_price"])
         self.assertIsNone(item["sale"])
         self.assertEqual(item["active"], 1)
-        self.assertEqual(
-            self.database.execute("select count(*) from products").fetchone()[0], 4
-        )
+        self.assertEqual(self.db.scalar("select count(*) from products"), 4)
 
     def test_create_product_requires_name_category_price(self):
         for body in (
@@ -236,67 +210,162 @@ class ProductsTests(unittest.TestCase):
             {"name": "Товар", "category": "Уход", "price": "abc"},
         ):
             with self.subTest(body=body):
-                response = asyncio.run(products.product_create(JsonRequest(body)))
+                response = run(products.product_create(JsonRequest(body)))
                 self.assertEqual(response.status, 400)
-
-
-def calendar_database():
-    database = sqlite3.connect(":memory:")
-    database.row_factory = sqlite3.Row
-    database.executescript(
-        """
-        create table services(
-            id integer primary key, name text, duration int, price int,
-            category text, active int
-        );
-        create table users(
-            id integer primary key, first_name text, last_name text,
-            username text, photo_url text, created real, updated real
-        );
-        create table bookings(
-            id integer primary key autoincrement, user_id int, user_name text,
-            service_id int, day text, time text, price int, promo text,
-            status text, created real, charge_id text
-        );
-        insert into services values(
-            1, 'Маникюр + покрытие', 90, 2800, 'ногти', 1
-        );
-        insert into services values(2, 'Стрижка', 60, 2500, 'волосы', 1);
-        insert into services values(3, 'Скрытая услуга', 60, 1000, 'другое', 0);
-        insert into services values(4, 'Длинная услуга', 150, 5000, 'волосы', 1);
-        insert into users values(10, 'Анна', '', 'anna', '', 1, 1);
-        """
-    )
-    now = time.time()
-    rows = [
-        # id 1: оплачено 10:00–11:30, 20 декабря
-        (1, 10, "Анна", 1, "2026-12-20", "10:00", 2800, None, "paid", 1000.0, "ch1"),
-        # id 2: активная бронь (ожидает оплаты) 13:00–14:00, 20 декабря
-        (2, 11, "Иван", 2, "2026-12-20", "13:00", 2500, None, "pending", now - 60, None),
-        # id 3: отменённая запись, 21 декабря
-        (3, 12, "Пётр", 2, "2026-12-21", "12:00", 2500, None, "cancelled", 1000.0, None),
-        # id 4: тестовая запись, 21 декабря
-        (4, 13, "Тест", 2, "2026-12-21", "15:00", 2500, None, "test", 1000.0, None),
-        # id 5: просроченная бронь (ожидает оплаты), 22 декабря
-        (5, 14, "Старая бронь", 2, "2026-12-22", "11:00", 2500, None, "pending", 1000.0, None),
-        # id 6: запись в следующем месяце
-        (6, 15, "Январь", 2, "2027-01-05", "10:00", 2500, None, "paid", 1000.0, None),
-        # id 7: запись на скрытую услугу
-        (7, 16, "Скрытая", 3, "2026-12-24", "10:00", 1000, None, "cancelled", 1000.0, None),
-    ]
-    database.executemany(
-        "insert into bookings(id,user_id,user_name,service_id,day,time,price,promo,status,created,charge_id) "
-        "values(?,?,?,?,?,?,?,?,?,?,?)",
-        rows,
-    )
-    return database
 
 
 class CalendarTests(unittest.TestCase):
     def setUp(self):
-        self.database = calendar_database()
+        self.db = TestDatabase()
+        self.db.start()
+        self.addCleanup(self.db.stop)
+        now = time.time()
+        self.db.seed(
+            "insert into services(id, name, duration, price, category, active) "
+            "values (1, 'Маникюр + покрытие', 90, 2800, 'ногти', 1)",
+            "insert into services(id, name, duration, price, category, active) "
+            "values (2, 'Стрижка', 60, 2500, 'волосы', 1)",
+            "insert into services(id, name, duration, price, category, active) "
+            "values (3, 'Скрытая услуга', 60, 1000, 'другое', 0)",
+            "insert into services(id, name, duration, price, category, active) "
+            "values (4, 'Длинная услуга', 150, 5000, 'волосы', 1)",
+            "insert into users(id, first_name, last_name, username, photo_url, "
+            "created, updated) values (10, 'Анна', '', 'anna', '', 1, 1)",
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 1,
+                    "user_id": 10,
+                    "user_name": "Анна",
+                    "service_id": 1,
+                    "day": "2026-12-20",
+                    "time": "10:00",
+                    "price": 2800,
+                    "promo": None,
+                    "status": "paid",
+                    "created": 1000.0,
+                    "charge_id": "ch1",
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 2,
+                    "user_id": 11,
+                    "user_name": "Иван",
+                    "service_id": 2,
+                    "day": "2026-12-20",
+                    "time": "13:00",
+                    "price": 2500,
+                    "promo": None,
+                    "status": "pending",
+                    "created": now - 60,
+                    "charge_id": None,
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 3,
+                    "user_id": 12,
+                    "user_name": "Пётр",
+                    "service_id": 2,
+                    "day": "2026-12-21",
+                    "time": "12:00",
+                    "price": 2500,
+                    "promo": None,
+                    "status": "cancelled",
+                    "created": 1000.0,
+                    "charge_id": None,
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 4,
+                    "user_id": 13,
+                    "user_name": "Тест",
+                    "service_id": 2,
+                    "day": "2026-12-21",
+                    "time": "15:00",
+                    "price": 2500,
+                    "promo": None,
+                    "status": "test",
+                    "created": 1000.0,
+                    "charge_id": None,
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 5,
+                    "user_id": 14,
+                    "user_name": "Старая бронь",
+                    "service_id": 2,
+                    "day": "2026-12-22",
+                    "time": "11:00",
+                    "price": 2500,
+                    "promo": None,
+                    "status": "pending",
+                    "created": 1000.0,
+                    "charge_id": None,
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 6,
+                    "user_id": 15,
+                    "user_name": "Январь",
+                    "service_id": 2,
+                    "day": "2027-01-05",
+                    "time": "10:00",
+                    "price": 2500,
+                    "promo": None,
+                    "status": "paid",
+                    "created": 1000.0,
+                    "charge_id": None,
+                },
+            ),
+            (
+                "insert into bookings(id, user_id, user_name, service_id, day, "
+                "time, price, promo, status, created, charge_id) "
+                "values (:id, :user_id, :user_name, :service_id, :day, :time, "
+                ":price, :promo, :status, :created, :charge_id)",
+                {
+                    "id": 7,
+                    "user_id": 16,
+                    "user_name": "Скрытая",
+                    "service_id": 3,
+                    "day": "2026-12-24",
+                    "time": "10:00",
+                    "price": 1000,
+                    "promo": None,
+                    "status": "cancelled",
+                    "created": 1000.0,
+                    "charge_id": None,
+                },
+            ),
+        )
         self.patchers = [
-            patch.object(calendar_mod, "db", self.database),
             patch.object(calendar_mod, "OPEN_HOUR", 10),
             patch.object(calendar_mod, "CLOSE_HOUR", 20),
             patch.object(calendar_mod, "HOLD_SECONDS", 900),
@@ -308,22 +377,49 @@ class CalendarTests(unittest.TestCase):
     def tearDown(self):
         for patcher in self.patchers:
             patcher.stop()
-        self.database.close()
 
     def booking(self, booking_id):
-        return self.database.execute(
-            "select * from bookings where id=?", (booking_id,)
-        ).fetchone()
+        return self.db.one(
+            "select * from bookings where id=:id", {"id": booking_id}
+        )
 
     def update(self, booking_id, body):
-        return asyncio.run(
+        return run(
             calendar_mod.booking_update(
                 JsonRequest(body, match_info={"booking_id": str(booking_id)})
             )
         )
 
     def create(self, body):
-        return asyncio.run(calendar_mod.booking_create(JsonRequest(body)))
+        return run(calendar_mod.booking_create(JsonRequest(body)))
+
+    def test_concurrent_booking_requests_only_one_succeeds(self):
+        body = {
+            "service_id": 2,
+            "day": "2026-12-23",
+            "time": "10:00",
+            "status": "paid",
+        }
+
+        async def book_both():
+            return await asyncio.gather(
+                calendar_mod.booking_create(JsonRequest(dict(body))),
+                calendar_mod.booking_create(JsonRequest(dict(body))),
+            )
+
+        responses = run(book_both())
+        statuses = sorted(response.status for response in responses)
+        self.assertEqual(statuses, [201, 409])
+        conflict = next(r for r in responses if r.status == 409)
+        self.assertIn("пересекается", payload(conflict)["error"])
+        self.assertEqual(
+            self.db.scalar(
+                "select count(*) from bookings where day=:day and time=:time "
+                "and status='paid'",
+                {"day": "2026-12-23", "time": "10:00"},
+            ),
+            1,
+        )
 
     def test_create_booking_with_service_price_by_default(self):
         before = time.time()
@@ -349,7 +445,7 @@ class CalendarTests(unittest.TestCase):
         self.assertGreaterEqual(item["created"], before)
         self.assertEqual(self.booking(item["id"])["promo"], None)
 
-        response = asyncio.run(
+        response = run(
             calendar_mod.calendar_list(JsonRequest(query={"month": "2026-12"}))
         )
         ids = [entry["id"] for entry in payload(response)["items"]]
@@ -385,9 +481,7 @@ class CalendarTests(unittest.TestCase):
         self.assertIn(f"#{item['id']}", payload(response)["error"])
 
     def test_create_booking_conflict_and_adjacent_slot(self):
-        count_before = self.database.execute(
-            "select count(*) from bookings"
-        ).fetchone()[0]
+        count_before = self.db.scalar("select count(*) from bookings")
         # 11:00–12:30 пересекается с оплаченной записью #1 (10:00–11:30).
         response = self.create(
             {
@@ -402,8 +496,7 @@ class CalendarTests(unittest.TestCase):
         self.assertIn("пересекается", error)
         self.assertIn("#1", error)
         self.assertEqual(
-            self.database.execute("select count(*) from bookings").fetchone()[0],
-            count_before,
+            self.db.scalar("select count(*) from bookings"), count_before
         )
 
         # 11:30–12:30 начинается ровно в конце записи #1.
@@ -453,25 +546,22 @@ class CalendarTests(unittest.TestCase):
             ({**base, "status": "unknown"}, "статус"),
             ({**base, "user_name": "x" * 201}, "Клиент"),
         ]
-        count_before = self.database.execute(
-            "select count(*) from bookings"
-        ).fetchone()[0]
+        count_before = self.db.scalar("select count(*) from bookings")
         for body, fragment in cases:
             with self.subTest(body=body):
                 response = self.create(body)
                 self.assertEqual(response.status, 400)
                 self.assertIn(fragment, payload(response)["error"])
         self.assertEqual(
-            self.database.execute("select count(*) from bookings").fetchone()[0],
-            count_before,
+            self.db.scalar("select count(*) from bookings"), count_before
         )
 
-        response = asyncio.run(calendar_mod.booking_create(JsonRequest()))
+        response = run(calendar_mod.booking_create(JsonRequest()))
         self.assertEqual(response.status, 400)
         self.assertIn("JSON", payload(response)["error"])
 
     def test_calendar_returns_only_month_items(self):
-        response = asyncio.run(
+        response = run(
             calendar_mod.calendar_list(JsonRequest(query={"month": "2026-12"}))
         )
         self.assertEqual(response.status, 200)
@@ -489,7 +579,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(data["meta"]["symbol"], "₽")
 
     def test_calendar_default_month_and_invalid_month(self):
-        response = asyncio.run(calendar_mod.calendar_list(JsonRequest()))
+        response = run(calendar_mod.calendar_list(JsonRequest()))
         self.assertEqual(response.status, 200)
         data = payload(response)
         today = date.today()
@@ -497,13 +587,13 @@ class CalendarTests(unittest.TestCase):
 
         for month in ("2026-13", "2026-00", "12-2026", "abc", "1999-01"):
             with self.subTest(month=month):
-                response = asyncio.run(
+                response = run(
                     calendar_mod.calendar_list(JsonRequest(query={"month": month}))
                 )
                 self.assertEqual(response.status, 400)
 
     def test_services_list_includes_inactive(self):
-        response = asyncio.run(calendar_mod.services_list(JsonRequest()))
+        response = run(calendar_mod.services_list(JsonRequest()))
         self.assertEqual(response.status, 200)
         items = payload(response)["items"]
         self.assertEqual(len(items), 4)
@@ -693,7 +783,7 @@ class CalendarTests(unittest.TestCase):
         response = self.update(999, {"price": 100})
         self.assertEqual(response.status, 404)
 
-        response = asyncio.run(
+        response = run(
             calendar_mod.booking_update(
                 JsonRequest(match_info={"booking_id": "2"})
             )
@@ -701,7 +791,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(response.status, 400)
         self.assertIn("JSON", payload(response)["error"])
 
-        response = asyncio.run(
+        response = run(
             calendar_mod.booking_update(
                 JsonRequest(["bad"], match_info={"booking_id": "2"})
             )

@@ -17,7 +17,7 @@ from aiogram.types import (
 
 from .web.app import create_app
 from .infrastructure.config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
-from .infrastructure.database import init_db
+from .infrastructure.database import close_db, init_db
 from .bot.handlers import setup_routers
 
 DEFAULT_COMMANDS = [
@@ -63,7 +63,7 @@ def write_client_config(static_dir: Path) -> None:
 
 
 async def main() -> None:
-    init_db()
+    await init_db()
     bot = Bot(TOKEN)
     dp = Dispatcher()
     setup_routers(dp)
@@ -85,6 +85,7 @@ async def main() -> None:
     finally:
         await runner.cleanup()
         await bot.session.close()
+        await close_db()
 
 
 def run() -> None:

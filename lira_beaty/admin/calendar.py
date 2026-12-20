@@ -5,9 +5,11 @@ import time
 from datetime import date
 
 from aiohttp import web
+from sqlalchemy import and_, func, or_, select
 
+from ..infrastructure import database
 from ..infrastructure.config import CLOSE_HOUR, HOLD_SECONDS, OPEN_HOUR, SYMBOL
-from ..infrastructure.database import db
+from ..infrastructure.models import Booking, Service, User
 
 STATUSES = ("pending", "paid", "cancelled", "test")
 MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
@@ -74,25 +76,50 @@ def _time_minutes(raw) -> int | None:
     return minutes
 
 
-def _booking_detail(booking_id: int) -> dict | None:
-    row = db.execute(
-        "select b.id, b.user_id, b.user_name, b.service_id, b.day, b.time, "
-        "b.price, b.promo, b.status, b.created, b.charge_id, "
-        "s.name service_name, s.duration, s.price service_price, u.username "
-        "from bookings b "
-        "left join services s on s.id=b.service_id "
-        "left join users u on u.id=b.user_id "
-        "where b.id=?",
-        (booking_id,),
-    ).fetchone()
-    if not row:
-        return None
+_BOOKING_COLUMNS = (
+    Booking.id,
+    Booking.user_id,
+    Booking.user_name,
+    Booking.service_id,
+    Booking.day,
+    Booking.time,
+    Booking.price,
+    Booking.promo,
+    Booking.status,
+    Booking.created,
+    Booking.charge_id,
+    Service.name.label("service_name"),
+    Service.duration.label("duration"),
+    Service.price.label("service_price"),
+    User.username.label("username"),
+)
+
+
+def _booking_select():
+    return (
+        select(*_BOOKING_COLUMNS)
+        .select_from(Booking)
+        .outerjoin(Service, Service.id == Booking.service_id)
+        .outerjoin(User, User.id == Booking.user_id)
+    )
+
+
+def _booking_dict(row) -> dict:
     item = dict(row)
-    item["hold_active"] = (
-        row["status"] == "pending"
-        and row["created"] > time.time() - HOLD_SECONDS
+    created = item.get("created")
+    item["hold_active"] = bool(
+        item.get("status") == "pending"
+        and created is not None
+        and created > time.time() - HOLD_SECONDS
     )
     return item
+
+
+async def _booking_detail(session, booking_id: int) -> dict | None:
+    row = (
+        await session.execute(_booking_select().where(Booking.id == booking_id))
+    ).mappings().first()
+    return _booking_dict(row) if row else None
 
 
 async def calendar_list(request: web.Request) -> web.Response:
@@ -112,26 +139,16 @@ async def calendar_list(request: web.Request) -> web.Response:
         1,
     )
 
-    rows = db.execute(
-        "select b.id, b.user_id, b.user_name, b.service_id, b.day, b.time, "
-        "b.price, b.promo, b.status, b.created, "
-        "s.name service_name, coalesce(s.duration, 60) duration, u.username "
-        "from bookings b "
-        "left join services s on s.id=b.service_id "
-        "left join users u on u.id=b.user_id "
-        "where b.day>=? and b.day<? order by b.day, b.time, b.id",
-        (start.isoformat(), end.isoformat()),
-    ).fetchall()
-    now = time.time()
-    items = []
-    for row in rows:
-        item = dict(row)
-        item["hold_active"] = (
-            row["status"] == "pending"
-            and row["created"] > now - HOLD_SECONDS
-        )
-        items.append(item)
+    async with database.session_scope() as session:
+        rows = (
+            await session.execute(
+                _booking_select()
+                .where(Booking.day >= start.isoformat(), Booking.day < end.isoformat())
+                .order_by(Booking.day, Booking.time, Booking.id)
+            )
+        ).mappings().all()
 
+    items = [_booking_dict(row) for row in rows]
     return web.json_response(
         {
             "month": month,
@@ -147,14 +164,28 @@ async def calendar_list(request: web.Request) -> web.Response:
 
 
 async def services_list(_: web.Request) -> web.Response:
-    rows = db.execute(
-        "select id, name, duration, price, category, active from services "
-        "order by active desc, category collate nocase, id"
-    ).fetchall()
+    async with database.session_scope() as session:
+        rows = (
+            await session.execute(
+                select(
+                    Service.id,
+                    Service.name,
+                    Service.duration,
+                    Service.price,
+                    Service.category,
+                    Service.active,
+                ).order_by(
+                    Service.active.desc(),
+                    func.lower(Service.category),
+                    Service.id,
+                )
+            )
+        ).mappings().all()
     return web.json_response({"items": [dict(row) for row in rows]})
 
 
-def _conflict(
+async def _conflict(
+    session,
     day: str,
     start_minutes: int,
     end_minutes: int,
@@ -162,15 +193,25 @@ def _conflict(
     cutoff: float,
 ):
     """Ищет пересечение с оплаченной записью или активной бронью."""
-    others = db.execute(
-        "select b.id, b.time, coalesce(s.duration, 60) duration, "
-        "s.name service_name "
-        "from bookings b left join services s on s.id=b.service_id "
-        "where b.day=? and b.id!=? and ("
-        "b.status='paid' or (b.status='pending' and b.created>?)"
-        ")",
-        (day, exclude_id or 0, cutoff),
-    ).fetchall()
+    query = (
+        select(
+            Booking.id,
+            Booking.time,
+            func.coalesce(Service.duration, 60).label("duration"),
+            Service.name.label("service_name"),
+        )
+        .select_from(Booking)
+        .outerjoin(Service, Service.id == Booking.service_id)
+        .where(Booking.day == day)
+        .where(Booking.id != (exclude_id or 0))
+        .where(
+            or_(
+                Booking.status == "paid",
+                and_(Booking.status == "pending", Booking.created > cutoff),
+            )
+        )
+    )
+    others = (await session.execute(query)).mappings().all()
     for other in others:
         other_start = _time_minutes(other["time"])
         if other_start is None:
@@ -189,7 +230,9 @@ def _conflict_error(other) -> web.Response:
     )
 
 
-def _validate_booking(body: dict, existing=None, exclude_id: int | None = None):
+async def _validate_booking(
+    session, body: dict, existing=None, exclude_id: int | None = None
+):
     """Проверяет поля новой или существующей записи.
 
     → (данные, None) либо (None, ответ с ошибкой).
@@ -205,10 +248,17 @@ def _validate_booking(body: dict, existing=None, exclude_id: int | None = None):
         return None, _err("Услуга: обязательное поле")
     else:
         service_id = existing["service_id"]
-    service = db.execute(
-        "select id, name, duration, price, active from services where id=?",
-        (service_id,),
-    ).fetchone()
+    service = (
+        await session.execute(
+            select(
+                Service.id,
+                Service.name,
+                Service.duration,
+                Service.price,
+                Service.active,
+            ).where(Service.id == service_id)
+        )
+    ).mappings().first()
     if not service:
         return None, _err("Услуга не найдена")
     if existing is None:
@@ -297,14 +347,15 @@ def _validate_booking(body: dict, existing=None, exclude_id: int | None = None):
 
     # Проверка пересечений с другими активными записями.
     if status in ("paid", "pending"):
-        other = _conflict(
+        other = await _conflict(
+            session,
             day,
             start_minutes,
             start_minutes + duration,
             exclude_id,
             now - HOLD_SECONDS,
         )
-        if other:
+        if other is not None:
             return None, _conflict_error(other)
 
     return (
@@ -326,27 +377,29 @@ async def booking_create(request: web.Request) -> web.Response:
     body = await _json_body(request)
     if body is None:
         return _err("Некорректный JSON")
-    data, error = _validate_booking(body)
-    if error is not None:
-        return error
-    cursor = db.execute(
-        "insert into bookings("
-        "user_id, user_name, service_id, day, time, price, promo, status, created"
-        ") values(null,?,?,?,?,?,null,?,?)",
-        (
-            data["user_name"],
-            data["service_id"],
-            data["day"],
-            data["time"],
-            data["price"],
-            data["status"],
-            data["created"],
-        ),
-    )
-    db.commit()
-    return web.json_response(
-        {"ok": True, "item": _booking_detail(cursor.lastrowid)}, status=201
-    )
+    raw_day = body.get("day")
+    async with database.session_scope() as session:
+        await database.lock_day(
+            session, raw_day.strip() if isinstance(raw_day, str) else None
+        )
+        data, error = await _validate_booking(session, body)
+        if error is not None:
+            return error
+        booking = Booking(
+            user_id=None,
+            user_name=data["user_name"],
+            service_id=data["service_id"],
+            day=data["day"],
+            time=data["time"],
+            price=data["price"],
+            promo=None,
+            status=data["status"],
+            created=data["created"],
+        )
+        session.add(booking)
+        await session.flush()
+        item = await _booking_detail(session, booking.id)
+    return web.json_response({"ok": True, "item": item}, status=201)
 
 
 async def booking_update(request: web.Request) -> web.Response:
@@ -354,30 +407,40 @@ async def booking_update(request: web.Request) -> web.Response:
     booking_id = _int_id(request.match_info.get("booking_id"))
     if not booking_id:
         return _err("Некорректный номер записи")
-    row = db.execute("select * from bookings where id=?", (booking_id,)).fetchone()
-    if not row:
-        return _err("Запись не найдена", 404)
     body = await _json_body(request)
     if body is None:
         return _err("Некорректный JSON")
 
-    data, error = _validate_booking(body, row, exclude_id=booking_id)
-    if error is not None:
-        return error
-
-    db.execute(
-        "update bookings set service_id=?, day=?, time=?, price=?, "
-        "user_name=?, status=?, created=? where id=?",
-        (
-            data["service_id"],
-            data["day"],
-            data["time"],
-            data["price"],
-            data["user_name"],
-            data["status"],
-            data["created"],
-            booking_id,
-        ),
-    )
-    db.commit()
-    return web.json_response({"ok": True, "item": _booking_detail(booking_id)})
+    async with database.session_scope() as session:
+        current = await session.get(Booking, booking_id)
+        if not current:
+            return _err("Запись не найдена", 404)
+        raw_day = body.get("day") if "day" in body else current.day
+        target_day = raw_day.strip() if isinstance(raw_day, str) else None
+        # Блокируем старую и новую дату, затем перечитываем запись FOR UPDATE.
+        await database.lock_day(session, current.day, target_day)
+        locked = await session.scalar(
+            select(Booking).where(Booking.id == booking_id).with_for_update()
+        )
+        if not locked:
+            return _err("Запись не найдена", 404)
+        existing = {
+            "id": locked.id,
+            "service_id": locked.service_id,
+            "day": locked.day,
+            "time": locked.time,
+            "price": locked.price,
+            "user_name": locked.user_name,
+            "status": locked.status,
+            "created": locked.created,
+        }
+        data, error = await _validate_booking(
+            session, body, existing, exclude_id=booking_id
+        )
+        if error is not None:
+            return error
+        for key, value in data.items():
+            setattr(locked, key, value)
+        await session.flush()
+        item = await _booking_detail(session, booking_id)
+    return web.json_response({"ok": True, "item": item})

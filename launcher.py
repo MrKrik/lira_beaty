@@ -18,6 +18,7 @@ import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import messagebox
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 
@@ -163,8 +164,10 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         "Сколько секунд ждать подтверждения AI-команды.", default="600",
     ),
     SettingField(
-        "DB_PATH", "Путь к БД (DB_PATH)", "База данных",
-        "Файл SQLite относительно папки проекта.", default="salon.db",
+        "DATABASE_URL", "Подключение к БД (DATABASE_URL)", "База данных",
+        "PostgreSQL: postgresql+asyncpg://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@ХОСТ:ПОРТ/ИМЯ_БАЗЫ",
+        secret=True,
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/lira_beauty",
     ),
 )
 SETTINGS_GROUPS: tuple[str, ...] = tuple(
@@ -365,6 +368,42 @@ def load_settings_form(root: Path = ROOT) -> dict[str, str]:
     }
 
 
+def normalize_database_url(value: str) -> str:
+    """Приводит postgres:// и postgresql:// к строке с драйвером asyncpg."""
+    url = (value or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+asyncpg://" + url[len(prefix):]
+    return url
+
+
+def validate_database_url(result: dict[str, str], errors: list[str]) -> None:
+    """Проверяет DATABASE_URL и нормализует префикс под asyncpg."""
+    key = "DATABASE_URL"
+    url = normalize_database_url(result.get(key, ""))
+    result[key] = url
+    if not url:
+        errors.append(f"{key}: обязательное поле")
+        return
+    if not url.startswith("postgresql+asyncpg://"):
+        errors.append(
+            f"{key}: укажите строку подключения PostgreSQL "
+            "(postgresql+asyncpg://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@ХОСТ:ПОРТ/ИМЯ_БАЗЫ)"
+        )
+        return
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        errors.append(f"{key}: некорректный адрес или порт в строке подключения")
+        return
+    if not parsed.hostname or not parsed.username or not parsed.path.strip("/"):
+        errors.append(
+            f"{key}: нужен формат "
+            "postgresql+asyncpg://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@ХОСТ:ПОРТ/ИМЯ_БАЗЫ"
+        )
+
+
 def validate_settings(values: dict[str, str]) -> dict[str, str]:
     """Проверяет и нормализует значения формы. При ошибках бросает ValueError."""
     result: dict[str, str] = {}
@@ -479,7 +518,7 @@ def validate_settings(values: dict[str, str]) -> dict[str, str]:
     url("OLLAMA_HOST", required=False)
     number("OLLAMA_TIMEOUT", 0.1, 600)
     integer("AI_PENDING_TTL", 1, 86400)
-    require("DB_PATH")
+    validate_database_url(result, errors)
 
     if errors:
         raise ValueError("Проверьте настройки:\n• " + "\n• ".join(errors))

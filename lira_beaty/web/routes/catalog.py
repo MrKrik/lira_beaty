@@ -3,11 +3,13 @@
 from datetime import date, timedelta
 
 from aiohttp import web
+from sqlalchemy import select
 
 from .errors import err
 from ...domain.booking import free_slots
+from ...infrastructure import database
 from ...infrastructure.config import DAYS_AHEAD, SALON, SYMBOL
-from ...infrastructure.database import db
+from ...infrastructure.models import Product, Service
 
 
 def _categories(rows: list, key: str = "category") -> list[dict]:
@@ -30,13 +32,19 @@ def _filter_category(rows: list, value: str | None, key: str = "category") -> li
 
 
 async def api_services(req):
-    rows = [
-        dict(r)
-        for r in db.execute(
-            "select id, name, duration, price, category from services "
-            "where active=1 order by category, id"
+    async with database.session_scope() as session:
+        result = await session.execute(
+            select(
+                Service.id,
+                Service.name,
+                Service.duration,
+                Service.price,
+                Service.category,
+            )
+            .where(Service.active == 1)
+            .order_by(Service.category, Service.id)
         )
-    ]
+        rows = [dict(row) for row in result.mappings().all()]
     categories = _categories(rows)
     rows = _filter_category(rows, req.query.get("category"))
     return web.json_response(
@@ -51,14 +59,22 @@ async def api_services(req):
 
 
 async def api_products(req):
-    rows = [
-        dict(r)
-        for r in db.execute(
-            "select id, name, category as cat, price, old_price as old, emoji, "
-            "description as desc, sale from products where active=1 "
-            "order by category, id"
+    async with database.session_scope() as session:
+        result = await session.execute(
+            select(
+                Product.id,
+                Product.name,
+                Product.category.label("cat"),
+                Product.price,
+                Product.old_price.label("old"),
+                Product.emoji,
+                Product.description.label("desc"),
+                Product.sale,
+            )
+            .where(Product.active == 1)
+            .order_by(Product.category, Product.id)
         )
-    ]
+        rows = [dict(row) for row in result.mappings().all()]
     categories = _categories(rows, key="cat")
     rows = _filter_category(rows, req.query.get("category"), key="cat")
     return web.json_response({"products": rows, "categories": categories})
@@ -66,11 +82,18 @@ async def api_products(req):
 
 async def api_categories(_):
     """Категории товаров и услуг с количеством активных позиций."""
+    async with database.session_scope() as session:
+        product_rows = await session.execute(
+            select(Product.category).where(Product.active == 1)
+        )
+        service_rows = await session.execute(
+            select(Service.category).where(Service.active == 1)
+        )
     products = _categories(
-        [dict(r) for r in db.execute("select category from products where active=1")]
+        [{"category": category} for category in product_rows.scalars()]
     )
     services = _categories(
-        [dict(r) for r in db.execute("select category from services where active=1")]
+        [{"category": category} for category in service_rows.scalars()]
     )
     return web.json_response({"products": products, "services": services})
 
@@ -78,20 +101,23 @@ async def api_categories(_):
 async def api_slots(req):
     duration = 60
     service_id = req.query.get("service_id")
-    if service_id is not None:
-        try:
-            service_id = int(service_id)
-        except ValueError:
-            return err("Услуга не найдена")
-        service = db.execute(
-            "select duration from services where id=? and active=1", (service_id,)
-        ).fetchone()
-        if not service:
-            return err("Услуга не найдена")
-        duration = service["duration"]
-    return web.json_response(
-        {"slots": free_slots(req.query.get("date", ""), duration)}
-    )
+    async with database.session_scope() as session:
+        if service_id is not None:
+            try:
+                service_id = int(service_id)
+            except ValueError:
+                return err("Услуга не найдена")
+            duration = await session.scalar(
+                select(Service.duration).where(
+                    Service.id == service_id, Service.active == 1
+                )
+            )
+            if duration is None:
+                return err("Услуга не найдена")
+        slots = await free_slots(
+            req.query.get("date", ""), duration, session=session
+        )
+    return web.json_response({"slots": slots})
 
 
 async def api_availability(req):
@@ -99,20 +125,25 @@ async def api_availability(req):
         service_id = int(req.query.get("service_id", ""))
     except ValueError:
         return err("Услуга не найдена")
-    service = db.execute(
-        "select duration from services where id=? and active=1", (service_id,)
-    ).fetchone()
-    if not service:
-        return err("Услуга не найдена")
-
-    today = date.today()
-    days = []
-    for offset in range(DAYS_AHEAD + 1):
-        day = (today + timedelta(days=offset)).isoformat()
-        days.append(
-            {
-                "date": day,
-                "available": bool(free_slots(day, service["duration"])),
-            }
+    async with database.session_scope() as session:
+        duration = await session.scalar(
+            select(Service.duration).where(
+                Service.id == service_id, Service.active == 1
+            )
         )
+        if duration is None:
+            return err("Услуга не найдена")
+
+        today = date.today()
+        days = []
+        for offset in range(DAYS_AHEAD + 1):
+            day = (today + timedelta(days=offset)).isoformat()
+            days.append(
+                {
+                    "date": day,
+                    "available": bool(
+                        await free_slots(day, duration, session=session)
+                    ),
+                }
+            )
     return web.json_response({"days": days})

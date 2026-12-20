@@ -1,60 +1,53 @@
-"""Подключение к SQLite и инициализация схемы."""
+"""Асинхронный слой PostgreSQL: SQLAlchemy 2.0 + asyncpg, миграции Alembic и сиды."""
 
-import sqlite3
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from .config import DB_PATH
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
-db = sqlite3.connect(DB_PATH)
-db.row_factory = sqlite3.Row
+from .config import DATABASE_URL as CONFIG_DATABASE_URL
+from .models import Base, Product, Service
 
-SCHEMA = """
-create table if not exists services(
-    id integer primary key,
-    name text not null,
-    duration int not null default 60,
-    price int not null default 0,
-    category text not null default 'другое',
-    active int not null default 1
-);
-create table if not exists users(
-    id integer primary key,
-    first_name text not null default '',
-    last_name text not null default '',
-    username text not null default '',
-    photo_url text not null default '',
-    created real not null,
-    updated real not null
-);
-create table if not exists promos(code text primary key, kind text, value int, max_uses int default 0,
-                                  used int default 0, expires text, active int default 1);
-create table if not exists bookings(id integer primary key autoincrement, user_id int, user_name text,
-    service_id int, day text, time text, price int, promo text, status text, created real, charge_id text);
-create table if not exists products(
-    id integer primary key, name text not null, category text not null, price int not null,
-    old_price int, emoji text not null, description text not null, sale text,
-    active int not null default 1
-);
-create table if not exists product_orders(
-    id integer primary key autoincrement, user_id int not null,
-    status text not null, total int not null, created real not null
-);
-create table if not exists product_order_items(
-    id integer primary key autoincrement, order_id int not null, product_id int not null,
-    name text not null, price int not null, quantity int not null
-);
-create index if not exists product_orders_user_created
-    on product_orders(user_id, created desc);
-create index if not exists product_order_items_order
-    on product_order_items(order_id);
-"""
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+ALEMBIC_INI = ROOT_DIR / "alembic.ini"
 
-# Индексы по категориям: ускоряют выдачу каталога и группировку.
-INDEXES = """
-create index if not exists idx_products_category on products(category);
-create index if not exists idx_products_active_category on products(active, category);
-create index if not exists idx_services_category on services(category);
-create index if not exists idx_services_active_category on services(active, category);
-"""
+
+def normalize_database_url(url: str) -> str:
+    """Приводит postgres:// и postgresql:// к драйверу asyncpg."""
+    value = (url or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if value.startswith(prefix):
+            return "postgresql+asyncpg://" + value[len(prefix):]
+    return value
+
+
+DATABASE_URL = normalize_database_url(CONFIG_DATABASE_URL)
+DATABASE_LABEL = make_url(DATABASE_URL).render_as_string(hide_password=True)
+
+
+def make_engine(url: str | None = None, **kwargs) -> AsyncEngine:
+    return create_async_engine(
+        normalize_database_url(url or DATABASE_URL),
+        pool_pre_ping=True,
+        **kwargs,
+    )
+
+
+# Движок создаётся лениво: подключение к PostgreSQL происходит при первом запросе.
+engine: AsyncEngine = make_engine()
+SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 SEED_SERVICES = [
     ("Женская стрижка", 60, 2500, "волосы"),
@@ -79,48 +72,126 @@ SERVICE_CATEGORIES = {
 }
 
 
-def _columns(table: str) -> set[str]:
-    return {row["name"] for row in db.execute(f"pragma table_info({table})")}
+@asynccontextmanager
+async def session_scope(session_factory: async_sessionmaker | None = None):
+    """Транзакционная сессия: commit при успехе, rollback при исключении."""
+    factory = session_factory or SessionLocal
+    async with factory() as session:
+        try:
+            yield session
+            await session.commit()
+        except BaseException:
+            await session.rollback()
+            raise
 
 
-def _migrate_services() -> None:
-    """Добавляет категории и активность в старые базы без этих колонок."""
-    columns = _columns("services")
-    added_category = "category" not in columns
-    if added_category:
-        db.execute(
-            "alter table services add column category text not null default 'другое'"
+async def lock_key(session: AsyncSession, key: str) -> None:
+    """Транзакционная advisory-блокировка PostgreSQL до конца транзакции."""
+    await session.execute(
+        text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": key}
+    )
+
+
+async def lock_day(session: AsyncSession, *days: str | None) -> None:
+    """Сериализует изменения записей на одну или несколько дат без гонок."""
+    for day in sorted({str(day) for day in days if day}):
+        await lock_key(session, f"booking-day:{day}")
+
+
+async def seed_defaults(conn: AsyncConnection) -> None:
+    """Заполняет каталоги значениями по умолчанию, только если таблицы пусты."""
+    services = await conn.scalar(select(func.count()).select_from(Service))
+    if not services:
+        await conn.execute(
+            insert(Service),
+            [
+                {
+                    "name": name,
+                    "duration": duration,
+                    "price": price,
+                    "category": category,
+                    "active": 1,
+                }
+                for name, duration, price, category in SEED_SERVICES
+            ],
         )
-    if "active" not in columns:
-        db.execute(
-            "alter table services add column active int not null default 1"
+    products = await conn.scalar(select(func.count()).select_from(Product))
+    if not products:
+        await conn.execute(
+            insert(Product),
+            [
+                {
+                    "name": name,
+                    "category": category,
+                    "price": price,
+                    "old_price": old_price,
+                    "emoji": emoji,
+                    "description": description,
+                    "sale": sale,
+                    "active": 1,
+                }
+                for _, name, category, price, old_price, emoji, description, sale in SEED_PRODUCTS
+            ],
         )
-    if added_category:
-        # Заполняем категории только при первом добавлении колонки,
-        # чтобы не перезаписывать выбор админа при каждом запуске.
-        for name, category in SERVICE_CATEGORIES.items():
-            db.execute(
-                "update services set category=? where name=? and "
-                "(category is null or category='' or category='другое')",
-                (category, name),
+
+
+def run_migrations(database_url: str | None = None) -> None:
+    """Синхронная обёртка для Alembic (запускается в отдельном потоке)."""
+    url = normalize_database_url(database_url or DATABASE_URL)
+    config = Config(str(ALEMBIC_INI))
+    config.set_main_option("script_location", str(ROOT_DIR / "migrations"))
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    config.attributes["database_url"] = url
+    command.upgrade(config, "head")
+
+
+async def init_db(database_url: str | None = None) -> None:
+    """Применяет миграции Alembic и создаёт стартовые каталоги.
+
+    Advisory-блокировка не даёт параллельным запускам (api_server, bot_only)
+    одновременно мигрировать базу и дублировать стартовые позиции.
+    """
+    url = normalize_database_url(database_url or DATABASE_URL)
+    # Для явного URL (тесты, CLI) используем отдельный NullPool-движок,
+    # чтобы не смешивать его соединения с пулом основного приложения.
+    own_engine = (
+        make_engine(url, poolclass=NullPool) if database_url is not None else None
+    )
+    db_engine = own_engine if own_engine is not None else engine
+    try:
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("select pg_advisory_xact_lock(hashtext(:key))"),
+                {"key": "lira_beauty:init_db"},
             )
-    db.commit()
+            await asyncio.to_thread(run_migrations, url)
+            await seed_defaults(conn)
+    finally:
+        if own_engine is not None:
+            await own_engine.dispose()
 
 
-def init_db() -> None:
-    """Создаёт таблицы, индексы и заполняет каталоги при первом запуске."""
-    db.executescript(SCHEMA)
-    _migrate_services()
-    db.executescript(INDEXES)
-    if not db.execute("select 1 from services").fetchone():
-        db.executemany(
-            "insert into services(name,duration,price,category) values(?,?,?,?)",
-            SEED_SERVICES,
-        )
-    if not db.execute("select 1 from products").fetchone():
-        db.executemany(
-            "insert into products(id,name,category,price,old_price,emoji,description,sale) "
-            "values(?,?,?,?,?,?,?,?)",
-            SEED_PRODUCTS,
-        )
-    db.commit()
+async def close_db() -> None:
+    """Закрывает пул соединений при остановке процесса."""
+    await engine.dispose()
+
+
+__all__ = [
+    "Base",
+    "DATABASE_URL",
+    "DATABASE_LABEL",
+    "SERVICE_CATEGORIES",
+    "SEED_PRODUCTS",
+    "SEED_SERVICES",
+    "SessionLocal",
+    "close_db",
+    "engine",
+    "init_db",
+    "lock_day",
+    "lock_key",
+    "make_engine",
+    "normalize_database_url",
+    "run_migrations",
+    "seed_defaults",
+    "session_scope",
+]

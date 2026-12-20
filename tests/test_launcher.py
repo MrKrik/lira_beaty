@@ -238,6 +238,86 @@ class LauncherSettingsTests(unittest.TestCase):
                     self.assertIn(fragment, str(ctx.exception))
             self.assertEqual(env_path.read_text(encoding="utf-8"), original)
 
+    def test_validate_settings_rejects_bad_database_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / ".env"
+            env_path.write_text(
+                "BOT_TOKEN=123:abc\n"
+                "WEBAPP_URL=https://app.test\n"
+                "PORT=8080\n"
+                "DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/lira_beauty\n",
+                encoding="utf-8",
+            )
+            original = env_path.read_text(encoding="utf-8")
+            cases = [
+                ({"DATABASE_URL": ""}, "DATABASE_URL"),
+                ({"DATABASE_URL": "sqlite:///salon.db"}, "PostgreSQL"),
+                ({"DATABASE_URL": "mysql://user:pass@localhost/db"}, "PostgreSQL"),
+                ({"DATABASE_URL": "postgresql+psycopg://user:pass@localhost/db"}, "PostgreSQL"),
+                ({"DATABASE_URL": "postgresql+asyncpg:///lira_beauty"}, "DATABASE_URL"),
+                ({"DATABASE_URL": "postgresql+asyncpg://user:pass@/lira_beauty"}, "DATABASE_URL"),
+                ({"DATABASE_URL": "postgresql+asyncpg://user:pass@localhost:5432/"}, "DATABASE_URL"),
+                ({"DATABASE_URL": "postgresql+asyncpg://user:pass@localhost:99999/db"}, "порт"),
+                ({"DATABASE_URL": "postgresql+asyncpg://user:pass@localhost:abc/db"}, "порт"),
+            ]
+            for updates, fragment in cases:
+                with self.subTest(updates=updates):
+                    with self.assertRaises(ValueError) as ctx:
+                        launcher.save_settings(root, updates)
+                    self.assertIn(fragment, str(ctx.exception))
+                    self.assertIn("DATABASE_URL", str(ctx.exception))
+            self.assertEqual(env_path.read_text(encoding="utf-8"), original)
+
+    def test_database_url_is_normalized_to_asyncpg(self):
+        for raw in (
+            "postgres://user:pass@localhost:5432/lira_beauty",
+            "postgresql://user:pass@localhost:5432/lira_beauty",
+            "postgresql+asyncpg://user:pass@localhost:5432/lira_beauty",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    launcher.normalize_database_url(raw),
+                    "postgresql+asyncpg://user:pass@localhost:5432/lira_beauty",
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "BOT_TOKEN=123:abc\n"
+                "WEBAPP_URL=https://app.test\n"
+                "PORT=8080\n"
+                "CUSTOM=keep\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                normalized, changed = launcher.save_settings(
+                    root,
+                    {"DATABASE_URL": "postgres://user:pass@localhost:5432/lira_beauty"},
+                )
+            self.assertEqual(
+                normalized["DATABASE_URL"],
+                "postgresql+asyncpg://user:pass@localhost:5432/lira_beauty",
+            )
+            self.assertEqual(changed, ["DATABASE_URL"])
+            values = launcher.read_dotenv(root / ".env")
+            self.assertEqual(
+                values["DATABASE_URL"],
+                "postgresql+asyncpg://user:pass@localhost:5432/lira_beauty",
+            )
+            self.assertEqual(values["CUSTOM"], "keep")
+
+    def test_settings_form_uses_database_url_instead_of_db_path(self):
+        self.assertIn("DATABASE_URL", launcher.SETTING_KEYS)
+        self.assertNotIn("DB_PATH", launcher.SETTING_KEYS)
+        with tempfile.TemporaryDirectory() as tmp:
+            form = launcher.load_settings_form(Path(tmp))
+        self.assertIn("DATABASE_URL", form)
+        self.assertNotIn("DB_PATH", form)
+        self.assertTrue(
+            form["DATABASE_URL"].startswith("postgresql+asyncpg://"),
+            form["DATABASE_URL"],
+        )
+
 
 class ProcessManagerTests(unittest.TestCase):
     def test_start_streams_output_and_stop(self):

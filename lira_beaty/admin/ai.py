@@ -45,8 +45,9 @@ async def ai_parse(request: web.Request) -> web.Response:
         return _err("Команда слишком длинная (максимум 1000 символов)")
 
     try:
-        # Каталог для промпта читаем из SQLite в основном потоке (см. database.db).
-        system_prompt = build_system_prompt(text)
+        # Каталог для промпта читаем из PostgreSQL асинхронно, а синхронный
+        # вызов Ollama уводим в отдельный поток, чтобы не блокировать loop.
+        system_prompt = await build_system_prompt(text)
         parsed = await asyncio.to_thread(
             parse_command, text, system_prompt=system_prompt
         )
@@ -57,7 +58,7 @@ async def ai_parse(request: web.Request) -> web.Response:
             {"error": f"Не удалось разобрать команду: {exc}"}, status=500
         )
 
-    analysis = analyze_command(parsed)
+    analysis = await analyze_command(parsed)
     pending_id = create_pending(parsed, source="web", text=text)
     return web.json_response(
         {
@@ -90,12 +91,12 @@ async def ai_confirm(request: web.Request) -> web.Response:
         if not isinstance(choice, dict):
             return _err("Некорректный выбор кандидата")
         try:
-            parsed = with_candidate(parsed, choice.get("kind"), choice.get("id"))
+            parsed = await with_candidate(parsed, choice.get("kind"), choice.get("id"))
         except AiError as exc:
             return _err(str(exc))
     pop_pending(pending_id)
     try:
-        result = apply_command(parsed)
+        result = await apply_command(parsed)
     except Exception as exc:
         return web.json_response(
             {"ok": False, "message": f"Не удалось применить команду: {exc}"}, status=500

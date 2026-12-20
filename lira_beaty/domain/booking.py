@@ -3,8 +3,11 @@
 import time
 from datetime import date, datetime, timedelta
 
+from sqlalchemy import and_, func, or_, select
+
+from ..infrastructure import database
 from ..infrastructure.config import CLOSE_HOUR, CURRENCY, DAYS_AHEAD, HOLD_SECONDS, OPEN_HOUR
-from ..infrastructure.database import db
+from ..infrastructure.models import Booking, Promo, Service
 
 
 def amount(price: int) -> int:
@@ -12,25 +15,46 @@ def amount(price: int) -> int:
     return price if CURRENCY == "XTR" else price * 100
 
 
-def busy_intervals(
-    day: str, exclude_booking_id: int | None = None
+async def busy_intervals(
+    day: str,
+    exclude_booking_id: int | None = None,
+    *,
+    session=None,
 ) -> list[tuple[int, int]]:
+    """Интервалы занятости дня: оплаченные и неистёкшие pending-записи."""
     cutoff = time.time() - HOLD_SECONDS
-    query = (
-        "select b.time, coalesce(s.duration, 60) as duration "
-        "from bookings b left join services s on s.id=b.service_id "
-        "where b.day=? and (b.status='paid' or (b.status='pending' and b.created>?))"
-    )
-    params = [day, cutoff]
-    if exclude_booking_id is not None:
-        query += " and b.id!=?"
-        params.append(exclude_booking_id)
-    rows = db.execute(query, params).fetchall()
+
+    async def load(active_session):
+        query = (
+            select(
+                Booking.time,
+                func.coalesce(Service.duration, 60).label("duration"),
+            )
+            .select_from(Booking)
+            .outerjoin(Service, Service.id == Booking.service_id)
+            .where(Booking.day == day)
+            .where(
+                or_(
+                    Booking.status == "paid",
+                    and_(Booking.status == "pending", Booking.created > cutoff),
+                )
+            )
+        )
+        if exclude_booking_id is not None:
+            query = query.where(Booking.id != exclude_booking_id)
+        return (await active_session.execute(query)).all()
+
+    if session is not None:
+        rows = await load(session)
+    else:
+        async with database.session_scope() as own_session:
+            rows = await load(own_session)
+
     intervals = []
-    for row in rows:
-        start = datetime.strptime(row["time"], "%H:%M")
+    for booked_time, duration in rows:
+        start = datetime.strptime(booked_time, "%H:%M")
         start_minutes = start.hour * 60 + start.minute
-        intervals.append((start_minutes, start_minutes + int(row["duration"] or 60)))
+        intervals.append((start_minutes, start_minutes + int(duration or 60)))
     return intervals
 
 
@@ -39,8 +63,12 @@ def _overlaps(start: int, duration: int, busy: list[tuple[int, int]]) -> bool:
     return any(start < busy_end and busy_start < end for busy_start, busy_end in busy)
 
 
-def free_slots(
-    day: str, duration: int = 60, exclude_booking_id: int | None = None
+async def free_slots(
+    day: str,
+    duration: int = 60,
+    exclude_booking_id: int | None = None,
+    *,
+    session=None,
 ) -> list[str]:
     try:
         d = date.fromisoformat(day)
@@ -51,7 +79,10 @@ def free_slots(
     today = date.today()
     if d < today or d > today + timedelta(days=DAYS_AHEAD):
         return []
-    busy, now = busy_intervals(day, exclude_booking_id), datetime.now()
+    busy = await busy_intervals(
+        day, exclude_booking_id=exclude_booking_id, session=session
+    )
+    now = datetime.now()
     out = []
     for h in range(OPEN_HOUR, CLOSE_HOUR):
         t = f"{h:02d}:00"
@@ -65,47 +96,73 @@ def free_slots(
     return out
 
 
-def apply_promo(code: str | None, price: int):
+async def apply_promo(code: str | None, price: int, *, session=None):
     """→ (новая цена, код | None, ошибка | None)"""
     if not code or not code.strip():
         return price, None, None
-    p = db.execute(
-        "select * from promos where code=? and active=1", (code.strip().upper(),)
-    ).fetchone()
-    if not p:
-        return price, None, "Такого промокода нет"
-    if p["expires"] and p["expires"] < date.today().isoformat():
-        return price, None, "Срок действия промокода истёк"
-    if p["max_uses"] and p["used"] >= p["max_uses"]:
-        return price, None, "Промокод уже использован максимальное число раз"
-    off = price * p["value"] // 100 if p["kind"] == "percent" else p["value"]
-    return max(price - off, 1), p["code"], None
 
-
-def payment_allowed(booking_id: int) -> bool:
-    """Повторная проверка записи перед подтверждением оплаты."""
-    b = db.execute("select * from bookings where id=?", (booking_id,)).fetchone()
-    if not b or b["status"] != "pending" or b["created"] < time.time() - HOLD_SECONDS:
-        return False
-    service = db.execute(
-        "select duration from services where id=?", (b["service_id"],)
-    ).fetchone()
-    if not service:
-        return False
-    start = datetime.strptime(b["time"], "%H:%M")
-    start_minutes = start.hour * 60 + start.minute
-    if _overlaps(
-        start_minutes,
-        service["duration"],
-        busy_intervals(b["day"], exclude_booking_id=b["id"]),
-    ):
-        return False
-    if b["promo"]:
-        p = db.execute("select * from promos where code=?", (b["promo"],)).fetchone()
-        return bool(
-            p
-            and p["active"]
-            and (not p["expires"] or p["expires"] >= date.today().isoformat())
-            and (not p["max_uses"] or p["used"] < p["max_uses"])
+    async def load(active_session):
+        return await active_session.scalar(
+            select(Promo).where(Promo.code == code.strip().upper(), Promo.active == 1)
         )
-    return True
+
+    if session is not None:
+        promo = await load(session)
+    else:
+        async with database.session_scope() as own_session:
+            promo = await load(own_session)
+
+    if not promo:
+        return price, None, "Такого промокода нет"
+    if promo.expires and promo.expires < date.today().isoformat():
+        return price, None, "Срок действия промокода истёк"
+    if promo.max_uses and promo.used >= promo.max_uses:
+        return price, None, "Промокод уже использован максимальное число раз"
+    off = price * promo.value // 100 if promo.kind == "percent" else promo.value
+    return max(price - off, 1), promo.code, None
+
+
+async def payment_allowed(booking_id: int, *, session=None) -> bool:
+    """Повторная проверка записи перед подтверждением оплаты."""
+    cutoff = time.time() - HOLD_SECONDS
+
+    async def check(active_session):
+        booking = await active_session.get(Booking, booking_id)
+        if (
+            not booking
+            or booking.status != "pending"
+            or booking.created < cutoff
+        ):
+            return False
+        service = await active_session.get(Service, booking.service_id)
+        if not service:
+            return False
+        start = datetime.strptime(booking.time, "%H:%M")
+        start_minutes = start.hour * 60 + start.minute
+        busy = await busy_intervals(
+            booking.day,
+            exclude_booking_id=booking.id,
+            session=active_session,
+        )
+        if _overlaps(
+            start_minutes,
+            int(service.duration or 60),
+            busy,
+        ):
+            return False
+        if booking.promo:
+            promo = await active_session.scalar(
+                select(Promo).where(Promo.code == booking.promo)
+            )
+            return bool(
+                promo
+                and promo.active
+                and (not promo.expires or promo.expires >= date.today().isoformat())
+                and (not promo.max_uses or promo.used < promo.max_uses)
+            )
+        return True
+
+    if session is not None:
+        return await check(session)
+    async with database.session_scope() as own_session:
+        return await check(own_session)

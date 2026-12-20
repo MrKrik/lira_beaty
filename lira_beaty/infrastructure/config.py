@@ -34,7 +34,26 @@ HOLD_SECONDS = int(os.getenv("HOLD_SECONDS", "900"))
 OPEN_HOUR = int(os.getenv("OPEN_HOUR", "10"))
 CLOSE_HOUR = int(os.getenv("CLOSE_HOUR", "20"))
 DAYS_AHEAD = int(os.getenv("DAYS_AHEAD", "14"))
-DB_PATH = os.getenv("DB_PATH", "salon.db")
+
+
+def normalize_database_url(value: str) -> str:
+    """Приводит строку подключения PostgreSQL к асинхронному драйверу asyncpg."""
+    url = (value or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+asyncpg://" + url[len(prefix):]
+    return url
+
+
+# PostgreSQL: строка вида postgresql+asyncpg://user:password@host:port/dbname.
+DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", ""))
+if not DATABASE_URL:
+    raise RuntimeError("Не задан DATABASE_URL в .env")
+if not DATABASE_URL.startswith("postgresql+asyncpg://"):
+    raise RuntimeError(
+        "DATABASE_URL должен быть строкой подключения PostgreSQL "
+        "(postgresql+asyncpg://... или postgresql://...)"
+    )
 
 # Веб-админ-панель. Пустой ADMIN_PASSWORD полностью отключает панель.
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()

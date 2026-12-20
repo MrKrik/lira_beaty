@@ -4,10 +4,12 @@ import json
 import time
 
 from aiohttp import ContentTypeError, web
+from sqlalchemy import select
 
 from .errors import err
 from ...infrastructure.auth import verify_init_data
-from ...infrastructure.database import db
+from ...infrastructure import database
+from ...infrastructure.models import Product, ProductOrder, ProductOrderItem
 
 
 async def api_test_purchase(req):
@@ -43,35 +45,43 @@ async def api_test_purchase(req):
         if quantities[product_id] > 99:
             return err("Количество одного товара не может превышать 99")
 
-    order_items = []
-    total = 0
-    for product_id, quantity in quantities.items():
-        product = db.execute(
-            "select id, name, price from products where id=? and active=1",
-            (product_id,),
-        ).fetchone()
-        if not product:
-            return err("Товар не найден")
-        price = int(product["price"])
-        total += price * quantity
-        order_items.append(
-            (product_id, product["name"], price, quantity)
-        )
+    async with database.session_scope() as session:
+        order_items = []
+        total = 0
+        for product_id, quantity in quantities.items():
+            product = await session.scalar(
+                select(Product).where(
+                    Product.id == product_id, Product.active == 1
+                )
+            )
+            if not product:
+                return err("Товар не найден")
+            price = int(product.price)
+            total += price * quantity
+            order_items.append(
+                (product_id, product.name, price, quantity)
+            )
 
-    with db:
-        cur = db.execute(
-            "insert into product_orders(user_id,status,total,created) "
-            "values(?,'test',?,?)",
-            (int(user["id"]), total, time.time()),
+        order = ProductOrder(
+            user_id=int(user["id"]),
+            status="test",
+            total=total,
+            created=time.time(),
         )
-        order_id = cur.lastrowid
-        db.executemany(
-            "insert into product_order_items(order_id,product_id,name,price,quantity) "
-            "values(?,?,?,?,?)",
+        session.add(order)
+        await session.flush()
+        order_id = order.id
+        session.add_all(
             [
-                (order_id, product_id, name, price, quantity)
+                ProductOrderItem(
+                    order_id=order_id,
+                    product_id=product_id,
+                    name=name,
+                    price=price,
+                    quantity=quantity,
+                )
                 for product_id, name, price, quantity in order_items
-            ],
+            ]
         )
 
     return web.json_response(

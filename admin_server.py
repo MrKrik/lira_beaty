@@ -14,12 +14,12 @@ from aiohttp import web
 
 from lira_beaty.admin import create_admin_app
 from lira_beaty.infrastructure.config import ADMIN_PASSWORD, ADMIN_PORT, TOKEN
-from lira_beaty.infrastructure.database import init_db
+from lira_beaty.infrastructure.database import close_db, init_db
 
 
 async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
     port = ADMIN_PORT if port is None else port
-    init_db()
+    await init_db()
     bot = Bot(TOKEN) if TOKEN else None
     app = create_admin_app(bot)
     runner = web.AppRunner(app)
@@ -36,6 +36,7 @@ async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
         await runner.cleanup()
         if bot is not None:
             await bot.session.close()
+        await close_db()
 
 
 def run() -> None:

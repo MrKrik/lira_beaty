@@ -1,8 +1,10 @@
 """Товары в админ-панели: список, создание и редактирование карточек."""
 
 from aiohttp import web
+from sqlalchemy import func, select
 
-from ..infrastructure.database import db
+from ..infrastructure import database
+from ..infrastructure.models import Product
 
 MAX_NAME = 200
 MAX_CATEGORY = 100
@@ -12,9 +14,16 @@ MAX_SALE = 60
 MAX_PRICE = 100_000_000
 DEFAULT_EMOJI = "🛍️"
 
-PRODUCT_SELECT = (
-    "select id, name, category, price, old_price, emoji, description, sale, active "
-    "from products"
+_PRODUCT_COLUMNS = (
+    Product.id,
+    Product.name,
+    Product.category,
+    Product.price,
+    Product.old_price,
+    Product.emoji,
+    Product.description,
+    Product.sale,
+    Product.active,
 )
 
 
@@ -38,8 +47,12 @@ def _int_id(raw) -> int:
     return number if number > 0 else 0
 
 
-def _product_row(product_id: int) -> dict | None:
-    row = db.execute(PRODUCT_SELECT + " where id=?", (product_id,)).fetchone()
+async def _product_row(session, product_id: int) -> dict | None:
+    row = (
+        await session.execute(
+            select(*_PRODUCT_COLUMNS).where(Product.id == product_id)
+        )
+    ).mappings().first()
     return dict(row) if row else None
 
 
@@ -127,9 +140,16 @@ def _validate_product(body: dict, existing: dict | None = None) -> dict:
 
 
 async def products_list(_: web.Request) -> web.Response:
-    rows = db.execute(
-        PRODUCT_SELECT + " order by active desc, category collate nocase, id"
-    ).fetchall()
+    async with database.session_scope() as session:
+        rows = (
+            await session.execute(
+                select(*_PRODUCT_COLUMNS).order_by(
+                    Product.active.desc(),
+                    func.lower(Product.category),
+                    Product.id,
+                )
+            )
+        ).mappings().all()
     items = [dict(row) for row in rows]
     return web.json_response(
         {
@@ -148,47 +168,38 @@ async def product_create(request: web.Request) -> web.Response:
         data = _validate_product(body)
     except ValueError as exc:
         return _err(str(exc))
-    cursor = db.execute(
-        "insert into products"
-        "(name, category, price, old_price, emoji, description, sale, active) "
-        "values(?,?,?,?,?,?,?,?)",
-        (
-            data["name"],
-            data["category"],
-            data["price"],
-            data["old_price"],
-            data["emoji"],
-            data["description"],
-            data["sale"],
-            data["active"],
-        ),
-    )
-    db.commit()
-    return web.json_response(
-        {"ok": True, "item": _product_row(cursor.lastrowid)}, status=201
-    )
+    async with database.session_scope() as session:
+        product = Product(**data)
+        session.add(product)
+        await session.flush()
+        item = await _product_row(session, product.id)
+    return web.json_response({"ok": True, "item": item}, status=201)
 
 
 async def product_update(request: web.Request) -> web.Response:
     product_id = _int_id(request.match_info.get("product_id"))
     if not product_id:
         return _err("Товар не найден", 404)
-    existing = _product_row(product_id)
-    if not existing:
-        return _err("Товар не найден", 404)
-    body = await _json_body(request)
-    if body is None:
-        return _err("Некорректный JSON")
-    try:
-        data = _validate_product(body, existing)
-    except ValueError as exc:
-        return _err(str(exc))
+    async with database.session_scope() as session:
+        existing = await _product_row(session, product_id)
+        if not existing:
+            return _err("Товар не найден", 404)
+        body = await _json_body(request)
+        if body is None:
+            return _err("Некорректный JSON")
+        try:
+            data = _validate_product(body, existing)
+        except ValueError as exc:
+            return _err(str(exc))
 
-    if data:
-        assignments = ", ".join(f"{key}=?" for key in data)
-        db.execute(
-            f"update products set {assignments} where id=?",
-            (*data.values(), product_id),
-        )
-        db.commit()
-    return web.json_response({"ok": True, "item": _product_row(product_id)})
+        if data:
+            product = await session.scalar(
+                select(Product).where(Product.id == product_id).with_for_update()
+            )
+            if not product:
+                return _err("Товар не найден", 404)
+            for key, value in data.items():
+                setattr(product, key, value)
+            await session.flush()
+        item = await _product_row(session, product_id)
+    return web.json_response({"ok": True, "item": item})

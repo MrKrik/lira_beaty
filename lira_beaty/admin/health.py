@@ -9,15 +9,16 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
+from sqlalchemy import func, select, text
 
 from ..integrations.ai_commands import check_ollama
 from ..domain.booking import amount, free_slots
+from ..infrastructure import database
 from ..infrastructure.config import (
     API_BASE_URL,
     CLOSE_HOUR,
     CURRENCY,
     DAYS_AHEAD,
-    DB_PATH,
     HOLD_SECONDS,
     OPEN_HOUR,
     PORT,
@@ -26,10 +27,12 @@ from ..infrastructure.config import (
     SYMBOL,
     WEBAPP_URL,
 )
-from ..infrastructure.database import db
+from ..infrastructure.database import DATABASE_LABEL
+from ..infrastructure.models import Booking, Promo, Service, User
 
 STATIC_DIR = Path(__file__).parent.parent / "web" / "static"
 API_BASE_RE = re.compile(r"""(?:API_BASE|["']API_BASE["'])\s*:\s*["']([^"']+)["']""")
+PLACEHOLDER_MARKERS = ("ваш", "example", "user:password", "change_me")
 
 
 def _check(ident: str, title: str, ok: bool, detail: str) -> dict:
@@ -54,28 +57,47 @@ async def collect_health(bot: Bot | None) -> dict:
     checks = []
 
     try:
-        integrity = db.execute("pragma integrity_check").fetchone()[0]
-        counts = {
-            name: db.execute(f"select count(*) from {name}").fetchone()[0]
-            for name in ("services", "users", "promos", "bookings")
-        }
+        async with database.session_scope() as session:
+            await session.execute(text("select 1"))
+            counts = {
+                "services": int(
+                    await session.scalar(select(func.count()).select_from(Service))
+                    or 0
+                ),
+                "users": int(
+                    await session.scalar(select(func.count()).select_from(User)) or 0
+                ),
+                "bookings": int(
+                    await session.scalar(select(func.count()).select_from(Booking))
+                    or 0
+                ),
+                "promos": int(
+                    await session.scalar(select(func.count()).select_from(Promo)) or 0
+                ),
+            }
         checks.append(
             _check(
                 "database",
                 "База данных",
-                integrity == "ok",
-                f"integrity_check: {integrity} · услуги {counts['services']} · "
-                f"клиенты {counts['users']} · записи {counts['bookings']} · "
-                f"промокоды {counts['promos']}",
+                True,
+                f"PostgreSQL {DATABASE_LABEL}: select 1 ok · услуги "
+                f"{counts['services']} · клиенты {counts['users']} · записи "
+                f"{counts['bookings']} · промокоды {counts['promos']}",
             )
         )
     except Exception as exc:
         checks.append(_check("database", "База данных", False, _short_error(exc)))
 
     try:
-        services = db.execute(
-            "select count(*) from services where price > 0 and active=1"
-        ).fetchone()[0]
+        async with database.session_scope() as session:
+            services = int(
+                await session.scalar(
+                    select(func.count()).where(
+                        Service.price > 0, Service.active == 1
+                    )
+                )
+                or 0
+            )
         checks.append(
             _check("catalog", "Каталог услуг", services > 0, f"Услуг с ценой: {services}")
         )
@@ -88,7 +110,8 @@ async def collect_health(bot: Bot | None) -> dict:
     generated = _api_base_from(config_file)
     override = _api_base_from(local_file)
     effective = override or generated
-    placeholder = "ВАШ" in effective.upper() or "example" in effective.lower()
+    low = effective.lower()
+    placeholder = any(marker in low for marker in PLACEHOLDER_MARKERS)
     config_ok = index_file.exists() and bool(effective) and not placeholder
     parts = [
         f"index.html: {'найден' if index_file.exists() else 'НЕ найден'}",
@@ -166,8 +189,8 @@ async def collect_health(bot: Bot | None) -> dict:
     )
 
     try:
-        today_slots = free_slots(date.today().isoformat())
-        tomorrow_slots = free_slots(
+        today_slots = await free_slots(date.today().isoformat())
+        tomorrow_slots = await free_slots(
             (date.today() + timedelta(days=1)).isoformat()
         )
         checks.append(
@@ -204,7 +227,7 @@ async def collect_health(bot: Bot | None) -> dict:
             "api_base": API_BASE_URL,
             "webapp": WEBAPP_URL,
             "port": PORT,
-            "db_path": DB_PATH,
+            "db_path": DATABASE_LABEL,
         },
     }
 

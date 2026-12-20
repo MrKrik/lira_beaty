@@ -12,12 +12,12 @@ from aiogram.types import MenuButtonWebApp, WebAppInfo
 
 from lira_beaty.bot.handlers import setup_routers
 from lira_beaty.infrastructure.config import TOKEN, WEBAPP_URL
-from lira_beaty.infrastructure.database import init_db
+from lira_beaty.infrastructure.database import close_db, init_db
 from lira_beaty.main import setup_commands
 
 
 async def main() -> None:
-    init_db()
+    await init_db()
     bot = Bot(TOKEN)
     dp = Dispatcher()
     setup_routers(dp)
@@ -35,6 +35,7 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
+        await close_db()
 
 
 def run() -> None:

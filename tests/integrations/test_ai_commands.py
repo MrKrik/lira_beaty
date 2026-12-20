@@ -1,52 +1,53 @@
 import json
-import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from lira_beaty.integrations import ai_commands
 
-SCHEMA = """
-create table products(
-    id integer primary key, name text not null, category text not null, price int not null,
-    old_price int, emoji text not null, description text not null, sale text,
-    active int not null default 1
-);
-create table services(
-    id integer primary key, name text not null, duration int not null default 60,
-    price int not null default 0, category text not null default 'другое',
-    active int not null default 1
-);
-"""
+try:
+    from tests._pg import TestDatabase, run
+except ImportError:  # discover -s tests
+    from _pg import TestDatabase, run
 
 
-def make_db():
-    database = sqlite3.connect(":memory:")
-    database.row_factory = sqlite3.Row
-    database.executescript(SCHEMA)
-    database.executemany(
-        "insert into products(name,category,price,old_price,emoji,description,sale,active) "
-        "values(?,?,?,?,?,?,?,?)",
-        [
-            ("Кабель", "электроника", 300, None, "🔌", "Кабель USB", None, 1),
-            ("Стол", "мебель", 5000, None, "🪑", "Стол", None, 1),
-            ("Старый крем", "красота и уход", 700, None, "🧴", "Крем", None, 0),
-            ("Маникюр", "красота и уход", 2500, None, "💅", "Набор", None, 1),
-        ],
-    )
-    database.executemany(
-        "insert into services(name,duration,price,category,active) values(?,?,?,?,?)",
-        [
-            ("Маникюр", 90, 2800, "ногти", 1),
-            ("Ремонт ноутбуков", 60, 2000, "ремонт и обслуживание", 1),
-            ("Стрижка", 60, 2500, "волосы", 0),
-            # Пара почти одинаковых названий, как в реальной базе.
-            ("Маникюр + покрытие", 90, 3000, "ногти", 1),
-            ("маникюр с покрытием", 60, 2000, "красота и здоровье", 0),
-        ],
-    )
-    database.commit()
-    return database
+CATALOG_SQL = (
+    "insert into products(id, name, category, price, old_price, emoji, description, sale, active) values "
+    "(1, 'Кабель', 'электроника', 300, null, '🔌', 'Кабель USB', null, 1)",
+    "insert into products(id, name, category, price, old_price, emoji, description, sale, active) values "
+    "(2, 'Стол', 'мебель', 5000, null, '🪑', 'Стол', null, 1)",
+    "insert into products(id, name, category, price, old_price, emoji, description, sale, active) values "
+    "(3, 'Старый крем', 'красота и уход', 700, null, '🧴', 'Крем', null, 0)",
+    "insert into products(id, name, category, price, old_price, emoji, description, sale, active) values "
+    "(4, 'Маникюр', 'красота и уход', 2500, null, '💅', 'Набор', null, 1)",
+    "insert into services(id, name, duration, price, category, active) values "
+    "(1, 'Маникюр', 90, 2800, 'ногти', 1)",
+    "insert into services(id, name, duration, price, category, active) values "
+    "(2, 'Ремонт ноутбуков', 60, 2000, 'ремонт и обслуживание', 1)",
+    "insert into services(id, name, duration, price, category, active) values "
+    "(3, 'Стрижка', 60, 2500, 'волосы', 0)",
+    # Пара почти одинаковых названий, как в реальной базе.
+    "insert into services(id, name, duration, price, category, active) values "
+    "(4, 'Маникюр + покрытие', 90, 3000, 'ногти', 1)",
+    "insert into services(id, name, duration, price, category, active) values "
+    "(5, 'маникюр с покрытием', 60, 2000, 'красота и здоровье', 0)",
+)
+
+
+def seed_catalog(db: TestDatabase) -> None:
+    db.seed(*CATALOG_SQL)
+
+
+def apply(parsed: dict) -> dict:
+    return run(ai_commands.apply_command(parsed))
+
+
+class CatalogTestCase(unittest.TestCase):
+    def setUp(self):
+        self.db = TestDatabase()
+        self.db.start()
+        self.addCleanup(self.db.stop)
+        seed_catalog(self.db)
 
 
 class FakeOllama:
@@ -64,15 +65,14 @@ class FakeOllama:
         return Client()
 
 
-class ParseCommandTests(unittest.TestCase):
+class ParseCommandTests(CatalogTestCase):
     def setUp(self):
-        self.database = make_db()
-        self.patcher = patch.object(ai_commands, "db", self.database)
-        self.patcher.start()
-
-    def tearDown(self):
-        self.patcher.stop()
-        self.database.close()
+        super().setUp()
+        self.prompt_patcher = patch.object(
+            ai_commands, "_build_prompt_sync", return_value="sys"
+        )
+        self.prompt_patcher.start()
+        self.addCleanup(self.prompt_patcher.stop)
 
     def test_parses_product_json(self):
         payload = {
@@ -138,23 +138,12 @@ class ParseCommandTests(unittest.TestCase):
                 ai_commands.parse_command("Выложи кабель за 500")
 
 
-class ApplyCommandTests(unittest.TestCase):
-    def setUp(self):
-        self.database = make_db()
-        self.patcher = patch.object(ai_commands, "db", self.database)
-        self.patcher.start()
-
-    def tearDown(self):
-        self.patcher.stop()
-        self.database.close()
-
+class ApplyCommandTests(CatalogTestCase):
     def rows(self, table="products"):
-        return self.database.execute(
-            f"select * from {table} order by id"
-        ).fetchall()
+        return self.db.rows(f"select * from {table} order by id")
 
     def test_publish_creates_product_with_category(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "product",
@@ -166,9 +155,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_type"], "product")
         self.assertEqual(result["category"], "красота и уход")
-        row = self.database.execute(
-            "select * from products where name='Наушники'"
-        ).fetchone()
+        row = self.db.one("select * from products where name='Наушники'")
         self.assertIsNotNone(row)
         self.assertEqual(row["price"], 1500)
         self.assertEqual(row["category"], "красота и уход")
@@ -176,7 +163,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(row["description"], "")
 
     def test_publish_creates_service_with_category(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "service",
@@ -187,9 +174,7 @@ class ApplyCommandTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_type"], "service")
-        row = self.database.execute(
-            "select * from services where name='Педикюр'"
-        ).fetchone()
+        row = self.db.one("select * from services where name='Педикюр'")
         self.assertIsNotNone(row)
         self.assertEqual(row["price"], 3200)
         self.assertEqual(row["category"], "красота и здоровье")
@@ -197,7 +182,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(row["active"], 1)
 
     def test_publish_reactivates_existing_product(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "product",
@@ -207,14 +192,12 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from products where name='Старый крем'"
-        ).fetchone()
+        row = self.db.one("select * from products where name='Старый крем'")
         self.assertEqual(row["price"], 900)
         self.assertEqual(row["active"], 1)
 
     def test_publish_reactivates_existing_service(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "service",
@@ -224,16 +207,14 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from services where name='Стрижка'"
-        ).fetchone()
+        row = self.db.one("select * from services where name='Стрижка'")
         self.assertEqual(row["price"], 2700)
         self.assertEqual(row["active"], 1)
 
     def test_publish_reuses_active_duplicate_instead_of_creating_new(self):
         """«маникюр с покрытием» не должен создавать второй маникюр."""
         before = len(self.rows("services"))
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "service",
@@ -244,9 +225,9 @@ class ApplyCommandTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(self.rows("services")), before)
-        row = self.database.execute(
-            "select * from services where id=?", (result["item_id"],)
-        ).fetchone()
+        row = self.db.one(
+            "select * from services where id=:id", {"id": result["item_id"]}
+        )
         self.assertEqual(row["name"], "Маникюр + покрытие")
         self.assertEqual(row["price"], 2500)
         self.assertEqual(row["active"], 1)
@@ -254,13 +235,11 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(row["category"], "ногти")
         self.assertIn("сопоставлено", result["message"])
 
-        old = self.database.execute(
-            "select * from services where name='маникюр с покрытием'"
-        ).fetchone()
+        old = self.db.one("select * from services where name='маникюр с покрытием'")
         self.assertEqual(old["active"], 0)
 
     def test_fuzzy_matches_other_word_order(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -271,16 +250,14 @@ class ApplyCommandTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_id"], 4)
-        row = self.database.execute(
-            "select * from services where id=4"
-        ).fetchone()
+        row = self.db.one("select * from services where id=4")
         self.assertEqual(row["price"], 3300)
         # Приблизительное совпадение не переносит позицию в другую категорию.
         self.assertEqual(row["category"], "ногти")
         self.assertIn("сопоставлено", result["message"])
 
     def test_fuzzy_matches_partial_service_name(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -290,13 +267,11 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from services where name='Ремонт ноутбуков'"
-        ).fetchone()
+        row = self.db.one("select * from services where name='Ремонт ноутбуков'")
         self.assertEqual(row["price"], 2100)
 
     def test_unrelated_name_is_not_matched(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -309,7 +284,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertIn("не найдена", result["message"])
 
     def test_update_changes_product_price_and_category(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "product",
@@ -319,14 +294,12 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from products where name='Кабель'"
-        ).fetchone()
+        row = self.db.one("select * from products where name='Кабель'")
         self.assertEqual(row["price"], 350)
         self.assertEqual(row["category"], "кабели")
 
     def test_update_changes_service_price(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -336,13 +309,11 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from services where name='Ремонт ноутбуков'"
-        ).fetchone()
+        row = self.db.one("select * from services where name='Ремонт ноутбуков'")
         self.assertEqual(row["price"], 1500)
 
     def test_delete_deactivates_product(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "delete",
                 "item_type": "product",
@@ -352,13 +323,11 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from products where name='Стол'"
-        ).fetchone()
+        row = self.db.one("select * from products where name='Стол'")
         self.assertEqual(row["active"], 0)
 
     def test_delete_deactivates_service(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "delete",
                 "item_type": "service",
@@ -368,13 +337,11 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertTrue(result["ok"], result)
-        row = self.database.execute(
-            "select * from services where name='Маникюр'"
-        ).fetchone()
+        row = self.db.one("select * from services where name='Маникюр'")
         self.assertEqual(row["active"], 0)
 
     def test_unknown_item_type_inferred_from_single_match(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "unknown",
@@ -387,7 +354,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(result["item_type"], "product")
 
     def test_category_disambiguates_product_and_service(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "unknown",
@@ -398,18 +365,14 @@ class ApplyCommandTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_type"], "service")
-        service = self.database.execute(
-            "select * from services where name='Маникюр'"
-        ).fetchone()
-        product = self.database.execute(
-            "select * from products where name='Маникюр'"
-        ).fetchone()
+        service = self.db.one("select * from services where name='Маникюр'")
+        product = self.db.one("select * from products where name='Маникюр'")
         self.assertEqual(service["price"], 3000)
         self.assertEqual(product["price"], 2500)
 
     def test_ambiguous_without_category_changes_nothing(self):
-        before = [dict(r) for r in self.rows()]
-        result = ai_commands.apply_command(
+        before = self.rows()
+        result = apply(
             {
                 "action": "delete",
                 "item_type": "unknown",
@@ -420,11 +383,11 @@ class ApplyCommandTests(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         self.assertIn("несколько вариантов", result["message"])
-        self.assertEqual([dict(r) for r in self.rows()], before)
+        self.assertEqual(self.rows(), before)
 
     def test_unknown_action_changes_nothing(self):
-        before = [dict(r) for r in self.rows()]
-        result = ai_commands.apply_command(
+        before = self.rows()
+        result = apply(
             {
                 "action": "unknown",
                 "item_type": "product",
@@ -434,10 +397,10 @@ class ApplyCommandTests(unittest.TestCase):
             }
         )
         self.assertFalse(result["ok"])
-        self.assertEqual([dict(r) for r in self.rows()], before)
+        self.assertEqual(self.rows(), before)
 
     def test_missing_product_is_not_created(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "product",
@@ -450,7 +413,7 @@ class ApplyCommandTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 4)
 
     def test_publish_requires_price(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "publish",
                 "item_type": "product",
@@ -493,24 +456,19 @@ class PendingTests(unittest.TestCase):
         self.assertFalse(ai_commands.cancel_pending(pending_id))
 
 
-class MatchingImprovementTests(unittest.TestCase):
-    def setUp(self):
-        self.database = make_db()
-        self.patcher = patch.object(ai_commands, "db", self.database)
-        self.patcher.start()
-
-    def tearDown(self):
-        self.patcher.stop()
-        self.database.close()
-
+class MatchingImprovementTests(CatalogTestCase):
     def add_product(self, name, category, price, active=1):
-        cursor = self.database.execute(
-            "insert into products(name,category,price,old_price,emoji,description,sale,active) "
-            "values(?,?,?,?,?,?,?,?)",
-            (name, category, price, None, "🛍️", "", None, active),
+        return self.db.scalar(
+            "insert into products(name, category, price, old_price, emoji, "
+            "description, sale, active) values (:name, :category, :price, "
+            "null, '🛍️', '', null, :active) returning id",
+            {
+                "name": name,
+                "category": category,
+                "price": price,
+                "active": active,
+            },
         )
-        self.database.commit()
-        return cursor.lastrowid
 
     def test_lemmatization_handles_beglye_glasnye_and_padezhi(self):
         self.assertEqual(ai_commands._lemma("стрижек"), ai_commands._lemma("стрижка"))
@@ -549,7 +507,7 @@ class MatchingImprovementTests(unittest.TestCase):
         )
 
     def test_typo_matches_existing_service(self):
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -560,9 +518,7 @@ class MatchingImprovementTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_id"], 1)
-        row = self.database.execute(
-            "select * from services where id=1"
-        ).fetchone()
+        row = self.db.one("select * from services where id=1")
         self.assertEqual(row["price"], 3100)
 
     def test_category_boost_breaks_tie_for_same_name(self):
@@ -570,7 +526,7 @@ class MatchingImprovementTests(unittest.TestCase):
         face_id = self.add_product("Крем", "лицо", 600)
 
         # Без категории два одинаковых названия неоднозначны.
-        ambiguous = ai_commands.apply_command(
+        ambiguous = apply(
             {
                 "action": "update",
                 "item_type": "product",
@@ -583,7 +539,7 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertIn("несколько вариантов", ambiguous["message"])
 
         # Категория выбирает нужную позицию.
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "product",
@@ -595,15 +551,15 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["item_id"], face_id)
         self.assertEqual(
-            self.database.execute(
-                "select price from products where id=?", (face_id,)
-            ).fetchone()["price"],
+            self.db.one("select price from products where id=:id", {"id": face_id})[
+                "price"
+            ],
             700,
         )
         self.assertEqual(
-            self.database.execute(
-                "select price from products where id=?", (care_id,)
-            ).fetchone()["price"],
+            self.db.one("select price from products where id=:id", {"id": care_id})[
+                "price"
+            ],
             500,
         )
 
@@ -611,7 +567,7 @@ class MatchingImprovementTests(unittest.TestCase):
         # У активного «Маникюр + покрытие» (id 4) категория «ногти», а у скрытого
         # «маникюр с покрытием» (id 5) — «красота и здоровье». Запрос с категорией
         # последнего всё равно должен выбрать активную позицию.
-        result = ai_commands.apply_command(
+        result = apply(
             {
                 "action": "update",
                 "item_type": "service",
@@ -624,7 +580,7 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertEqual(result["item_id"], 4)
 
     def test_system_prompt_contains_active_catalog(self):
-        prompt = ai_commands.build_system_prompt("добавь крем")
+        prompt = run(ai_commands.build_system_prompt("добавь крем"))
         self.assertIn("Активные позиции каталога", prompt)
         self.assertIn("Кабель", prompt)
         self.assertIn("электроника", prompt)
@@ -633,17 +589,17 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertNotIn("Старый крем", prompt)
 
     def test_catalog_context_limits_and_prefilters(self):
-        prompt = ai_commands._catalog_context("подними цену на маникюр", limit=2)
+        prompt = run(ai_commands._catalog_context("подними цену на маникюр", limit=2))
         self.assertIn("2 из 6", prompt)
         self.assertIn("Маникюр", prompt)
         self.assertNotIn("Кабель", prompt)
 
-        fallback = ai_commands._catalog_context("абракадабра", limit=2)
+        fallback = run(ai_commands._catalog_context("абракадабра", limit=2))
         self.assertIn("только категории", fallback)
         self.assertIn("электроника", fallback)
         self.assertIn("ногти", fallback)
 
-        empty_ctx = ai_commands._catalog_context("крем", limit=100)
+        empty_ctx = run(ai_commands._catalog_context("крем", limit=100))
         self.assertIn("6", empty_ctx)
 
     def test_parse_command_sends_catalog_prompt_and_schema(self):
@@ -667,7 +623,13 @@ class MatchingImprovementTests(unittest.TestCase):
 
                 return Client()
 
-        with patch.object(ai_commands, "ollama", CapturingOllama()):
+        system_prompt = run(ai_commands.build_system_prompt("Выложи кабель за 450"))
+        with (
+            patch.object(ai_commands, "ollama", CapturingOllama()),
+            patch.object(
+                ai_commands, "_build_prompt_sync", return_value=system_prompt
+            ),
+        ):
             parsed = ai_commands.parse_command("Выложи кабель за 450")
 
         self.assertEqual(parsed, payload)
@@ -695,69 +657,81 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertEqual(parsed["price"], 0)
 
     def test_find_candidates_and_analysis(self):
-        candidates = ai_commands.find_candidates("unknown", "маникюр", "другое")
+        candidates = run(
+            ai_commands.find_candidates("unknown", "маникюр", "другое")
+        )
         self.assertEqual(candidates[0]["score"], 100)
         self.assertEqual(
             {c["kind"] for c in candidates[:2]}, {"product", "service"}
         )
 
-        by_category = ai_commands.find_candidates("unknown", "маникюр", "ногти")
+        by_category = run(
+            ai_commands.find_candidates("unknown", "маникюр", "ногти")
+        )
         self.assertEqual(by_category[0]["kind"], "service")
         self.assertEqual(by_category[0]["category"], "ногти")
 
-        hidden = ai_commands.find_candidates(
-            "service", "маникюр с покрытием", "другое"
+        hidden = run(
+            ai_commands.find_candidates("service", "маникюр с покрытием", "другое")
         )
         self.assertTrue(
             any(c["name"] == "маникюр с покрытием" and not c["active"] for c in hidden)
         )
 
-        new_item = ai_commands.analyze_command(
-            {
-                "action": "publish",
-                "item_type": "product",
-                "category": "другое",
-                "name": "Наушники",
-                "price": 1000,
-            }
+        new_item = run(
+            ai_commands.analyze_command(
+                {
+                    "action": "publish",
+                    "item_type": "product",
+                    "category": "другое",
+                    "name": "Наушники",
+                    "price": 1000,
+                }
+            )
         )
         self.assertTrue(new_item["can_apply"])
         self.assertEqual(new_item["confidence"], 0)
         self.assertEqual(new_item["candidates"], [])
 
-        missing = ai_commands.analyze_command(
-            {
-                "action": "update",
-                "item_type": "service",
-                "category": "другое",
-                "name": "Педикюр",
-                "price": 1000,
-            }
+        missing = run(
+            ai_commands.analyze_command(
+                {
+                    "action": "update",
+                    "item_type": "service",
+                    "category": "другое",
+                    "name": "Педикюр",
+                    "price": 1000,
+                }
+            )
         )
         self.assertFalse(missing["can_apply"])
         self.assertEqual(missing["confidence"], 0)
 
-        typo = ai_commands.analyze_command(
-            {
-                "action": "delete",
-                "item_type": "service",
-                "category": "другое",
-                "name": "маникбр",
-                "price": 0,
-            }
+        typo = run(
+            ai_commands.analyze_command(
+                {
+                    "action": "delete",
+                    "item_type": "service",
+                    "category": "другое",
+                    "name": "маникбр",
+                    "price": 0,
+                }
+            )
         )
         self.assertTrue(typo["can_apply"])
         self.assertGreaterEqual(typo["confidence"], ai_commands.MATCH_THRESHOLD)
         self.assertEqual(typo["candidates"][0]["name"], "Маникюр")
 
-        unknown = ai_commands.analyze_command(
-            {
-                "action": "unknown",
-                "item_type": "product",
-                "category": "другое",
-                "name": "Стол",
-                "price": 0,
-            }
+        unknown = run(
+            ai_commands.analyze_command(
+                {
+                    "action": "unknown",
+                    "item_type": "product",
+                    "category": "другое",
+                    "name": "Стол",
+                    "price": 0,
+                }
+            )
         )
         self.assertFalse(unknown["can_apply"])
 
@@ -769,7 +743,7 @@ class MatchingImprovementTests(unittest.TestCase):
             "name": "маникбр",
             "price": 3100,
         }
-        updated = ai_commands.with_candidate(parsed, "service", 4)
+        updated = run(ai_commands.with_candidate(parsed, "service", 4))
         self.assertEqual(updated["item_type"], "service")
         self.assertEqual(updated["name"], "Маникюр + покрытие")
         self.assertEqual(updated["category"], "ногти")
@@ -777,11 +751,11 @@ class MatchingImprovementTests(unittest.TestCase):
         self.assertEqual(parsed["name"], "маникбр")
 
         with self.assertRaises(ai_commands.AiError):
-            ai_commands.with_candidate(parsed, "service", 9999)
+            run(ai_commands.with_candidate(parsed, "service", 9999))
         with self.assertRaises(ai_commands.AiError):
-            ai_commands.with_candidate(parsed, "unknown", 1)
+            run(ai_commands.with_candidate(parsed, "unknown", 1))
         with self.assertRaises(ai_commands.AiError):
-            ai_commands.with_candidate(parsed, "product", "abc")
+            run(ai_commands.with_candidate(parsed, "product", "abc"))
 
 
 if __name__ == "__main__":

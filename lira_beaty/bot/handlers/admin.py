@@ -5,10 +5,13 @@ from datetime import date
 from aiogram import Bot, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ...admin.health import collect_health
+from ...infrastructure import database
 from ...infrastructure.config import ADMIN_PASSWORD, API_BASE_URL, SYMBOL
-from ...infrastructure.database import db
+from ...infrastructure.models import Booking, Promo, Service
 from .filters import admin_only
 
 router = Router()
@@ -33,18 +36,30 @@ async def add_promo(m: Message):
             date.fromisoformat(a[4])
         except ValueError:
             return await m.answer("Дата должна быть в формате ГГГГ-ММ-ДД")
-    db.execute(
-        "insert or replace into promos(code,kind,value,max_uses,used,expires,active) "
-        "values(?,?,?,?,0,?,1)",
-        (
-            a[0].upper(),
-            a[1],
-            int(a[2]),
-            int(a[3]) if len(a) > 3 and a[3].isdigit() else 0,
-            a[4] if len(a) > 4 else None,
-        ),
-    )
-    db.commit()
+    values = {
+        "code": a[0].upper(),
+        "kind": a[1],
+        "value": int(a[2]),
+        "max_uses": int(a[3]) if len(a) > 3 and a[3].isdigit() else 0,
+        "used": 0,
+        "expires": a[4] if len(a) > 4 else None,
+        "active": 1,
+    }
+    async with database.session_scope() as session:
+        upsert = pg_insert(Promo).values(**values)
+        await session.execute(
+            upsert.on_conflict_do_update(
+                index_elements=[Promo.code],
+                set_={
+                    "kind": upsert.excluded.kind,
+                    "value": upsert.excluded.value,
+                    "max_uses": upsert.excluded.max_uses,
+                    "used": 0,
+                    "expires": upsert.excluded.expires,
+                    "active": 1,
+                },
+            )
+        )
     await m.answer(f"Промокод {a[0].upper()} сохранён")
 
 
@@ -52,14 +67,30 @@ async def add_promo(m: Message):
 async def del_promo(m: Message):
     a = (m.text or "").split()[1:]
     if a:
-        db.execute("update promos set active=0 where code=?", (a[0].upper(),))
-        db.commit()
+        async with database.session_scope() as session:
+            await session.execute(
+                update(Promo).where(Promo.code == a[0].upper()).values(active=0)
+            )
         await m.answer(f"Промокод {a[0].upper()} отключён")
 
 
 @router.message(Command("promos"), admin_only)
 async def list_promos(m: Message):
-    rows = db.execute("select * from promos where active=1").fetchall()
+    async with database.session_scope() as session:
+        rows = (
+            await session.execute(
+                select(
+                    Promo.code,
+                    Promo.kind,
+                    Promo.value,
+                    Promo.max_uses,
+                    Promo.used,
+                    Promo.expires,
+                )
+                .where(Promo.active == 1)
+                .order_by(Promo.code)
+            )
+        ).mappings().all()
     await m.answer(
         "\n".join(
             f"{r['code']}: -{r['value']}{'%' if r['kind'] == 'percent' else ' ' + SYMBOL}, "
@@ -72,11 +103,21 @@ async def list_promos(m: Message):
 
 @router.message(Command("bookings"), admin_only)
 async def list_bookings(m: Message):
-    rows = db.execute(
-        "select b.*, s.name from bookings b join services s on s.id=b.service_id "
-        "where status='paid' and day>=? order by day, time",
-        (date.today().isoformat(),),
-    ).fetchall()
+    async with database.session_scope() as session:
+        rows = (
+            await session.execute(
+                select(
+                    Booking.day,
+                    Booking.time,
+                    Booking.user_name,
+                    Service.name,
+                )
+                .select_from(Booking)
+                .join(Service, Service.id == Booking.service_id)
+                .where(Booking.status == "paid", Booking.day >= date.today().isoformat())
+                .order_by(Booking.day, Booking.time)
+            )
+        ).mappings().all()
     await m.answer(
         "\n".join(
             f"{r['day']} {r['time']} — {r['name']} — {r['user_name']}" for r in rows
@@ -103,11 +144,16 @@ async def add_service(m: Message):
         )
     name = " ".join(args[2:])
     category = category.lower()
-    db.execute(
-        "insert into services(name,duration,price,category) values(?,?,?,?)",
-        (name, int(args[0]), int(args[1]), category),
-    )
-    db.commit()
+    async with database.session_scope() as session:
+        session.add(
+            Service(
+                name=name,
+                duration=int(args[0]),
+                price=int(args[1]),
+                category=category,
+                active=1,
+            )
+        )
     await m.answer(f"Услуга «{name}» добавлена в категорию «{category}»")
 
 

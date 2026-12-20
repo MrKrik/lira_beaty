@@ -5,6 +5,7 @@
 после подтверждения вызывается apply_command().
 """
 
+import asyncio
 import json
 import re
 import time
@@ -14,9 +15,13 @@ from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.pool import NullPool
 
+from ..infrastructure import database
 from ..infrastructure.config import AI_PENDING_TTL, OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_TIMEOUT, SYMBOL
-from ..infrastructure.database import db
+from ..infrastructure.models import Product, Service
 
 try:
     import ollama
@@ -160,21 +165,37 @@ def _wrap_ollama_error(exc: Exception) -> AiUnavailable:
     return AiUnavailable(f"Ошибка Ollama: {_short_error(exc)}")
 
 
-def _active_catalog_rows() -> list:
-    return db.execute(
-        "select 'товар' as kind, name, category from products where active=1 "
-        "union all "
-        "select 'услуга' as kind, name, category from services where active=1"
-    ).fetchall()
+async def _active_catalog_rows(session=None) -> list[dict]:
+    """Активные товары и услуги для промпта: [{'kind','name','category'}]."""
+
+    async def load(active_session):
+        products = (
+            await active_session.execute(
+                select(Product.name, Product.category).where(Product.active == 1)
+            )
+        ).all()
+        services = (
+            await active_session.execute(
+                select(Service.name, Service.category).where(Service.active == 1)
+            )
+        ).all()
+        rows = [
+            {"kind": "товар", "name": name, "category": category}
+            for name, category in products
+        ]
+        rows += [
+            {"kind": "услуга", "name": name, "category": category}
+            for name, category in services
+        ]
+        return rows
+
+    if session is not None:
+        return await load(session)
+    async with database.session_scope() as own_session:
+        return await load(own_session)
 
 
-def _catalog_context(query: str = "", limit: int = CATALOG_PROMPT_LIMIT) -> str:
-    """Короткий снимок активного каталога для промпта модели.
-
-    Если позиций больше лимита, отбираем релевантные запросу по токенам;
-    если и таких нет — сообщаем только категории, чтобы не раздувать промпт.
-    """
-    rows = _active_catalog_rows()
+def _format_catalog_context(rows: list[dict], query: str, limit: int) -> str:
     total = len(rows)
     if total == 0:
         return "Каталог пуст."
@@ -209,8 +230,20 @@ def _catalog_context(query: str = "", limit: int = CATALOG_PROMPT_LIMIT) -> str:
     return head + "\n" + "\n".join(lines)
 
 
-def build_system_prompt(query: str = "") -> str:
-    return SYSTEM_PROMPT + "\n" + _catalog_context(query)
+async def _catalog_context(
+    query: str = "", limit: int = CATALOG_PROMPT_LIMIT, *, session=None
+) -> str:
+    """Короткий снимок активного каталога для промпта модели.
+
+    Если позиций больше лимита, отбираем релевантные запросу по токенам;
+    если и таких нет — сообщаем только категории, чтобы не раздувать промпт.
+    """
+    rows = await _active_catalog_rows(session)
+    return _format_catalog_context(rows, query, limit)
+
+
+async def build_system_prompt(query: str = "", *, session=None) -> str:
+    return SYSTEM_PROMPT + "\n" + await _catalog_context(query, session=session)
 
 
 _build_system_prompt = build_system_prompt
@@ -288,7 +321,7 @@ def parse_command(
         )
 
     if system_prompt is None:
-        system_prompt = build_system_prompt(text)
+        system_prompt = _build_prompt_sync(text)
     try:
         client = ollama.Client(
             host=OLLAMA_HOST or None,
@@ -307,6 +340,26 @@ def parse_command(
         raise _wrap_ollama_error(exc) from exc
 
     return _validate_profile(response.message.content)
+
+
+def _build_prompt_sync(text: str) -> str:
+    """Промпт с каталогом для синхронного вызова parse_command без system_prompt.
+
+    Использует отдельный движок NullPool и свой event loop, чтобы не смешивать
+    соединения asyncpg с циклом основного приложения. Приложение всегда
+    передаёт system_prompt, собранный заранее через await build_system_prompt().
+    """
+
+    async def build() -> str:
+        own = database.make_engine(poolclass=NullPool)
+        try:
+            factory = async_sessionmaker(own, expire_on_commit=False)
+            async with database.session_scope(factory) as session:
+                return await build_system_prompt(text, session=session)
+        finally:
+            await own.dispose()
+
+    return asyncio.run(build())
 
 
 def check_ollama() -> dict:
@@ -455,22 +508,50 @@ def _row_bonus(row, category: str) -> int:
     return CATEGORY_BONUS if _normalize_category(row["category"] or "") == cat else 0
 
 
-def _scored_matches(item_type: str, name: str, category: str = "") -> list:
+_MODELS = {"product": Product, "service": Service}
+
+
+def _table(item_type: str) -> str:
+    return "products" if item_type == "product" else "services"
+
+
+def _model(kind: str):
+    return Product if kind == "product" else Service
+
+
+async def _load_rows(session, kind: str, *, ordered: bool = False) -> list[dict]:
+    """Читает таблицу каталога как список dict-строк (ключи — имена колонок)."""
+    model = _model(kind)
+    stmt = select(model.__table__)
+    if ordered:
+        stmt = stmt.order_by(model.active.desc(), model.id)
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
+
+
+async def _scored_matches(
+    item_type: str, name: str, category: str = "", *, session=None
+) -> list:
     """Все позиции выше порога похожести: (kind, raw_score, total_score, row)."""
     types = ["product", "service"] if item_type == "unknown" else [item_type]
-    scored = []
-    for kind in types:
-        if kind not in ("product", "service"):
-            continue
-        table = _table(kind)
-        rows = db.execute(f"select * from {table} order by active desc, id").fetchall()
-        for row in rows:
-            raw = _match_score(name, row["name"])
-            if raw < MATCH_THRESHOLD:
+
+    async def compute(active_session):
+        scored = []
+        for kind in types:
+            if kind not in ("product", "service"):
                 continue
-            total = raw + _row_bonus(row, category)
-            scored.append((kind, raw, total, row))
-    return scored
+            rows = await _load_rows(active_session, kind, ordered=True)
+            for row in rows:
+                raw = _match_score(name, row["name"])
+                if raw < MATCH_THRESHOLD:
+                    continue
+                total = raw + _row_bonus(row, category)
+                scored.append((kind, raw, total, row))
+        return scored
+
+    if session is not None:
+        return await compute(session)
+    async with database.session_scope() as own_session:
+        return await compute(own_session)
 
 
 def _top_tied(items: list) -> list[tuple[str, object]]:
@@ -503,29 +584,31 @@ def _select_matches(scored: list) -> list[tuple[str, object]]:
     return _top_tied(scored)
 
 
-def _find_rows(table: str, name: str, category: str = "") -> list:
+async def _find_rows(table: str, name: str, category: str = "", *, session=None) -> list:
     """Ищет товары/услуги по названию с учётом опечаток и другого порядка слов.
 
-    SQLite lower() не работает с кириллицей, поэтому сравнение идёт в Python.
+    Сравнение названий идёт в Python, поэтому регистр кириллицы не зависит
+    от правил collation конкретной СУБД.
     """
     kind = "product" if table == "products" else "service"
     scored = [
         item
-        for item in _scored_matches(kind, name, category)
+        for item in await _scored_matches(kind, name, category, session=session)
         if item[0] == kind
     ]
     return [row for _, row in _select_matches(scored)]
 
 
-def _find_listings(
-    item_type: str, name: str, category: str = ""
+async def _find_listings(
+    item_type: str, name: str, category: str = "", *, session=None
 ) -> list[tuple[str, object]]:
     """Лучшие совпадения по товарам/услугам; категория — уточняющий бонус."""
-    return _select_matches(_scored_matches(item_type, name, category))
+    scored = await _scored_matches(item_type, name, category, session=session)
+    return _select_matches(scored)
 
 
-def find_candidates(
-    item_type: str, name: str, category: str = "", top: int = 3
+async def find_candidates(
+    item_type: str, name: str, category: str = "", top: int = 3, *, session=None
 ) -> list[dict]:
     """Возвращает лучших кандидатов каталога для подсказок админу."""
     name = _normalize_name(name)
@@ -533,38 +616,44 @@ def find_candidates(
         return []
     types = ["product", "service"] if item_type not in ("product", "service") else [item_type]
     cat = _normalize_category(category)
-    scored = []
-    for kind in types:
-        table = _table(kind)
-        rows = db.execute(f"select * from {table}").fetchall()
-        for row in rows:
-            raw = _match_score(name, row["name"])
-            if raw < CANDIDATE_THRESHOLD:
-                continue
-            bonus = 0
-            if (
-                cat != "другое"
-                and row["active"]
-                and _normalize_category(row["category"] or "") == cat
-            ):
-                bonus = CATEGORY_BONUS
-            scored.append((raw + bonus, raw, row["active"], kind, row))
-    scored.sort(key=lambda item: (-item[0], -item[1], not item[2], item[4]["id"]))
-    return [
-        {
-            "id": row["id"],
-            "kind": kind,
-            "name": row["name"],
-            "category": row["category"] or "другое",
-            "price": row["price"],
-            "active": bool(row["active"]),
-            "score": raw,
-        }
-        for _, raw, active, kind, row in scored[:top]
-    ]
+
+    async def compute(active_session):
+        scored = []
+        for kind in types:
+            rows = await _load_rows(active_session, kind)
+            for row in rows:
+                raw = _match_score(name, row["name"])
+                if raw < CANDIDATE_THRESHOLD:
+                    continue
+                bonus = 0
+                if (
+                    cat != "другое"
+                    and row["active"]
+                    and _normalize_category(row["category"] or "") == cat
+                ):
+                    bonus = CATEGORY_BONUS
+                scored.append((raw + bonus, raw, row["active"], kind, row))
+        scored.sort(key=lambda item: (-item[0], -item[1], not item[2], item[4]["id"]))
+        return [
+            {
+                "id": row["id"],
+                "kind": kind,
+                "name": row["name"],
+                "category": row["category"] or "другое",
+                "price": row["price"],
+                "active": bool(row["active"]),
+                "score": raw,
+            }
+            for _, raw, active, kind, row in scored[:top]
+        ]
+
+    if session is not None:
+        return await compute(session)
+    async with database.session_scope() as own_session:
+        return await compute(own_session)
 
 
-def analyze_command(parsed: dict) -> dict:
+async def analyze_command(parsed: dict, *, session=None) -> dict:
     """Добавляет к разобранной команде кандидатов, уверенность и can_apply."""
     if not isinstance(parsed, dict):
         return {"candidates": [], "confidence": 0, "can_apply": False}
@@ -573,7 +662,9 @@ def analyze_command(parsed: dict) -> dict:
     if item_type not in TYPE_LABELS:
         item_type = "unknown"
     name = _normalize_name(parsed.get("name", ""))
-    candidates = find_candidates(item_type, name, parsed.get("category", ""))
+    candidates = await find_candidates(
+        item_type, name, parsed.get("category", ""), session=session
+    )
     confidence = candidates[0]["score"] if candidates else 0
     if action not in ACTION_LABELS or action == "unknown" or not name:
         can_apply = False
@@ -588,7 +679,9 @@ def analyze_command(parsed: dict) -> dict:
     }
 
 
-def with_candidate(parsed: dict, kind: str, candidate_id) -> dict:
+async def with_candidate(
+    parsed: dict, kind: str, candidate_id, *, session=None
+) -> dict:
     """Подставляет в команду выбранного админом кандидата из каталога."""
     if kind not in ("product", "service"):
         raise AiError("Некорректный тип кандидата")
@@ -596,8 +689,20 @@ def with_candidate(parsed: dict, kind: str, candidate_id) -> dict:
         candidate_id = int(candidate_id)
     except (TypeError, ValueError):
         raise AiError("Некорректный номер кандидата") from None
-    table = _table(kind)
-    row = db.execute(f"select * from {table} where id=?", (candidate_id,)).fetchone()
+    model = _model(kind)
+
+    async def load(active_session):
+        return (
+            await active_session.execute(
+                select(model.__table__).where(model.id == candidate_id)
+            )
+        ).mappings().first()
+
+    if session is not None:
+        row = await load(session)
+    else:
+        async with database.session_scope() as own_session:
+            row = await load(own_session)
     if not row:
         raise AiError("Кандидат не найден")
     updated = dict(parsed)
@@ -654,11 +759,7 @@ def _ambiguous(action: str, matches: list) -> dict:
     )
 
 
-def _table(item_type: str) -> str:
-    return "products" if item_type == "product" else "services"
-
-
-def apply_command(parsed: dict) -> dict:
+async def apply_command(parsed: dict, *, session=None) -> dict:
     """Применяет подтверждённую команду к каталогу товаров и услуг."""
     if not isinstance(parsed, dict):
         return _result(False, "unknown", "Некорректные данные команды")
@@ -685,7 +786,22 @@ def apply_command(parsed: dict) -> dict:
             category=category,
         )
 
-    matches = _find_listings(item_type, name, category)
+    if session is not None:
+        return await _apply_in_session(
+            session, action, item_type, name, category, price
+        )
+    async with database.session_scope() as own_session:
+        return await _apply_in_session(
+            own_session, action, item_type, name, category, price
+        )
+
+
+async def _apply_in_session(
+    session, action: str, item_type: str, name: str, category: str, price: int
+) -> dict:
+    # Сериализует одновременные изменения каталога через AI-ассистента.
+    await database.lock_key(session, "ai-catalog")
+    matches = await _find_listings(item_type, name, category, session=session)
     if len(matches) > 1:
         return _ambiguous(action, matches)
     if item_type == "unknown" and len(matches) == 1:
@@ -720,12 +836,12 @@ def apply_command(parsed: dict) -> dict:
             else:
                 new_category = old_category
             note = _match_note(name, row["name"])
-            with db:
-                db.execute(
-                    f"update {_table(found_type)} set price=?, active=1, category=? "
-                    "where id=?",
-                    (price, new_category, row["id"]),
-                )
+            model = _model(found_type)
+            await session.execute(
+                update(model)
+                .where(model.id == row["id"])
+                .values(price=price, active=1, category=new_category)
+            )
             if found_type == "product":
                 message = (
                     f"Товар «{row['name']}» снова в продаже, "
@@ -746,27 +862,36 @@ def apply_command(parsed: dict) -> dict:
             )
 
         if item_type == "product":
-            with db:
-                cur = db.execute(
-                    "insert into products(name,category,price,old_price,emoji,description,sale,active) "
-                    "values(?,?,?,?,?,?,?,1)",
-                    (name, category, price, None, "🛍️", "", None),
-                )
+            product = Product(
+                name=name,
+                category=category,
+                price=price,
+                old_price=None,
+                emoji="🛍️",
+                description="",
+                sale=None,
+                active=1,
+            )
+            session.add(product)
+            await session.flush()
             return _result(
                 True,
                 action,
                 f"Товар «{name}» добавлен в категорию «{category}»: {price} {SYMBOL}.",
                 item_type="product",
                 category=category,
-                item_id=cur.lastrowid,
+                item_id=product.id,
             )
 
-        with db:
-            cur = db.execute(
-                "insert into services(name,duration,price,category,active) "
-                "values(?,?,?,?,1)",
-                (name, DEFAULT_SERVICE_DURATION, price, category),
-            )
+        service = Service(
+            name=name,
+            duration=DEFAULT_SERVICE_DURATION,
+            price=price,
+            category=category,
+            active=1,
+        )
+        session.add(service)
+        await session.flush()
         return _result(
             True,
             action,
@@ -774,7 +899,7 @@ def apply_command(parsed: dict) -> dict:
             f"{price} {SYMBOL} ({DEFAULT_SERVICE_DURATION} мин).",
             item_type="service",
             category=category,
-            item_id=cur.lastrowid,
+            item_id=service.id,
         )
 
     if action == "update":
@@ -805,11 +930,12 @@ def apply_command(parsed: dict) -> dict:
             new_category = category
         else:
             new_category = old_category
-        with db:
-            db.execute(
-                f"update {_table(found_type)} set price=?, category=? where id=?",
-                (price, new_category, row["id"]),
-            )
+        model = _model(found_type)
+        await session.execute(
+            update(model)
+            .where(model.id == row["id"])
+            .values(price=price, category=new_category)
+        )
         message = (
             f"Цена {_type_genitive(found_type)} «{row['name']}» изменена: "
             f"{old_price} → {price} {SYMBOL}."
@@ -850,11 +976,10 @@ def apply_command(parsed: dict) -> dict:
                 category=row["category"] or "другое",
                 item_id=row["id"],
             )
-        with db:
-            db.execute(
-                f"update {_table(found_type)} set active=0 where id=?",
-                (row["id"],),
-            )
+        model = _model(found_type)
+        await session.execute(
+            update(model).where(model.id == row["id"]).values(active=0)
+        )
         if found_type == "product":
             message = f"Товар «{row['name']}» снят с продажи.{note}"
         else:
