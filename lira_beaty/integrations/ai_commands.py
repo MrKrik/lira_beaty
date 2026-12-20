@@ -191,7 +191,7 @@ async def _active_catalog_rows(session=None) -> list[dict]:
 
     if session is not None:
         return await load(session)
-    async with database.session_scope() as own_session:
+    async with database.async_session() as own_session:
         return await load(own_session)
 
 
@@ -354,7 +354,7 @@ def _build_prompt_sync(text: str) -> str:
         own = database.make_engine(poolclass=NullPool)
         try:
             factory = async_sessionmaker(own, expire_on_commit=False)
-            async with database.session_scope(factory) as session:
+            async with database.async_session(factory) as session:
                 return await build_system_prompt(text, session=session)
         finally:
             await own.dispose()
@@ -550,7 +550,7 @@ async def _scored_matches(
 
     if session is not None:
         return await compute(session)
-    async with database.session_scope() as own_session:
+    async with database.async_session() as own_session:
         return await compute(own_session)
 
 
@@ -649,7 +649,7 @@ async def find_candidates(
 
     if session is not None:
         return await compute(session)
-    async with database.session_scope() as own_session:
+    async with database.async_session() as own_session:
         return await compute(own_session)
 
 
@@ -701,7 +701,7 @@ async def with_candidate(
     if session is not None:
         row = await load(session)
     else:
-        async with database.session_scope() as own_session:
+        async with database.async_session() as own_session:
             row = await load(own_session)
     if not row:
         raise AiError("Кандидат не найден")
@@ -790,7 +790,7 @@ async def apply_command(parsed: dict, *, session=None) -> dict:
         return await _apply_in_session(
             session, action, item_type, name, category, price
         )
-    async with database.session_scope() as own_session:
+    async with database.async_session() as own_session:
         return await _apply_in_session(
             own_session, action, item_type, name, category, price
         )

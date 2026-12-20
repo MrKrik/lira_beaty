@@ -51,7 +51,7 @@ async def paid(m: Message, bot: Bot):
     collision = False
     booking = None
     service_name = None
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         # Сериализуем подтверждение оплаты с бронированием того же дня.
         day = await session.scalar(select(Booking.day).where(Booking.id == bid))
         if day is not None:

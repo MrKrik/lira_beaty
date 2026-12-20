@@ -35,7 +35,7 @@ async def api_profile(req):
         "created": now,
         "updated": now,
     }
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         existed = await session.get(User, user_id) is not None
         upsert = pg_insert(User).values(**values)
         await session.execute(

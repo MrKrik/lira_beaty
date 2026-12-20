@@ -36,7 +36,7 @@ async def overview(_: web.Request) -> web.Response:
     today = date.today().isoformat()
     start = date.today() - timedelta(days=6)
 
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         status_rows = (
             await session.execute(
                 select(Booking.status, func.count().label("n"))
@@ -213,7 +213,7 @@ async def orders(request: web.Request) -> web.Response:
     limit = _int_param(request.query.get("limit"), 50, 1, 200)
     offset = _int_param(request.query.get("offset"), 0, 0, 1_000_000)
 
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         total = int(
             await session.scalar(
                 select(func.count())
@@ -301,7 +301,7 @@ async def order_detail(request: web.Request) -> web.Response:
         .outerjoin(User, User.id == Booking.user_id)
         .where(Booking.id == booking_id)
     )
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         row = (await session.execute(query)).mappings().first()
     if not row:
         return web.json_response({"error": "Запись не найдена"}, status=404)
@@ -322,7 +322,7 @@ async def cancel_order(request: web.Request) -> web.Response:
     )
     if not booking_id:
         return web.json_response({"error": "Некорректный номер записи"}, status=400)
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         booking = await session.scalar(
             select(Booking).where(Booking.id == booking_id).with_for_update()
         )

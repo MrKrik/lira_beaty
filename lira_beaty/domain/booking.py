@@ -47,7 +47,7 @@ async def busy_intervals(
     if session is not None:
         rows = await load(session)
     else:
-        async with database.session_scope() as own_session:
+        async with database.async_session() as own_session:
             rows = await load(own_session)
 
     intervals = []
@@ -109,7 +109,7 @@ async def apply_promo(code: str | None, price: int, *, session=None):
     if session is not None:
         promo = await load(session)
     else:
-        async with database.session_scope() as own_session:
+        async with database.async_session() as own_session:
             promo = await load(own_session)
 
     if not promo:
@@ -164,5 +164,5 @@ async def payment_allowed(booking_id: int, *, session=None) -> bool:
 
     if session is not None:
         return await check(session)
-    async with database.session_scope() as own_session:
+    async with database.async_session() as own_session:
         return await check(own_session)

@@ -45,7 +45,7 @@ async def add_promo(m: Message):
         "expires": a[4] if len(a) > 4 else None,
         "active": 1,
     }
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         upsert = pg_insert(Promo).values(**values)
         await session.execute(
             upsert.on_conflict_do_update(
@@ -67,7 +67,7 @@ async def add_promo(m: Message):
 async def del_promo(m: Message):
     a = (m.text or "").split()[1:]
     if a:
-        async with database.session_scope() as session:
+        async with database.async_session() as session:
             await session.execute(
                 update(Promo).where(Promo.code == a[0].upper()).values(active=0)
             )
@@ -76,7 +76,7 @@ async def del_promo(m: Message):
 
 @router.message(Command("promos"), admin_only)
 async def list_promos(m: Message):
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         rows = (
             await session.execute(
                 select(
@@ -103,7 +103,7 @@ async def list_promos(m: Message):
 
 @router.message(Command("bookings"), admin_only)
 async def list_bookings(m: Message):
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         rows = (
             await session.execute(
                 select(
@@ -144,7 +144,7 @@ async def add_service(m: Message):
         )
     name = " ".join(args[2:])
     category = category.lower()
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         session.add(
             Service(
                 name=name,

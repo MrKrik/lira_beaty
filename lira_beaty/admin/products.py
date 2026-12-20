@@ -140,7 +140,7 @@ def _validate_product(body: dict, existing: dict | None = None) -> dict:
 
 
 async def products_list(_: web.Request) -> web.Response:
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         rows = (
             await session.execute(
                 select(*_PRODUCT_COLUMNS).order_by(
@@ -168,7 +168,7 @@ async def product_create(request: web.Request) -> web.Response:
         data = _validate_product(body)
     except ValueError as exc:
         return _err(str(exc))
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         product = Product(**data)
         session.add(product)
         await session.flush()
@@ -180,7 +180,7 @@ async def product_update(request: web.Request) -> web.Response:
     product_id = _int_id(request.match_info.get("product_id"))
     if not product_id:
         return _err("Товар не найден", 404)
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         existing = await _product_row(session, product_id)
         if not existing:
             return _err("Товар не найден", 404)

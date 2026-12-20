@@ -139,7 +139,7 @@ async def calendar_list(request: web.Request) -> web.Response:
         1,
     )
 
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         rows = (
             await session.execute(
                 _booking_select()
@@ -164,7 +164,7 @@ async def calendar_list(request: web.Request) -> web.Response:
 
 
 async def services_list(_: web.Request) -> web.Response:
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         rows = (
             await session.execute(
                 select(
@@ -378,7 +378,7 @@ async def booking_create(request: web.Request) -> web.Response:
     if body is None:
         return _err("Некорректный JSON")
     raw_day = body.get("day")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         await database.lock_day(
             session, raw_day.strip() if isinstance(raw_day, str) else None
         )
@@ -411,7 +411,7 @@ async def booking_update(request: web.Request) -> web.Response:
     if body is None:
         return _err("Некорректный JSON")
 
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         current = await session.get(Booking, booking_id)
         if not current:
             return _err("Запись не найдена", 404)

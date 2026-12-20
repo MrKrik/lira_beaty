@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Лира — студия красоты</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="./config.js" onerror="this.remove()"></script>
 <script src="./config.local.js" onerror="this.remove()"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet"></noscript>
 <style>
 :root{--bg:#f8f5f1;--paper:#fff;--ink:#292322;--muted:#827875;--accent:#815b50;--soft:#eee3dc;--line:#eadfd9;--green:#49745d;--shadow:0 12px 35px #49352b12}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Manrope,Arial,sans-serif;padding:0 0 88px}
@@ -57,7 +58,18 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#fffefaed;backdrop-filter:
 // Для отдельного frontend-туннеля tuna создайте static/config.local.js
 // по шаблону static/config.local.example.js — он переопределит API_BASE.
 const API_BASE = (window.APP_CONFIG?.API_BASE || '').replace(/\/+$/, '');
-const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+let tg=window.Telegram?.WebApp;
+function initTelegram(){const app=window.Telegram?.WebApp;if(!app)return false;tg=app;try{tg.ready();tg.expand()}catch(_){}return true}
+initTelegram();
+function loadTelegramSdk(){
+ if(initTelegram()){loadProfile();return}
+ const script=document.createElement('script');
+ script.src='https://telegram.org/js/telegram-web-app.js';
+ script.async=true;
+ script.onload=()=>{if(initTelegram())loadProfile()};
+ script.onerror=()=>{};
+ document.head.appendChild(script);
+}
 const $=s=>document.querySelector(s), money=n=>Number(n).toLocaleString('ru-RU')+' ₽', escapeHtml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), title=s=>{const v=String(s??'').trim();if(!v)return v;const [first,...rest]=v;const word=v.split(/\s+/)[0];return word===word.toLowerCase()?first.toUpperCase()+rest.join(''):v};
 let products=[],cart={},CFG=null,S={svc:null,day:null,time:null};
 function renderProducts(cat='Все'){$('#products').innerHTML=products.filter(p=>cat==='Все'||p.cat===cat).map(p=>`<article class="product"><div class="visual">${p.sale?`<span class="tag-sale">${p.sale}</span>`:''}<span>${p.emoji}</span></div><div class="pbody"><div class="pname">${escapeHtml(title(p.name))}</div><div class="desc">${p.desc}</div><div class="buyrow"><div class="price">${money(p.price)} ${p.old?`<small class="muted"><s>${money(p.old)}</s></small>`:''}</div><button class="add" data-add="${p.id}" aria-label="Добавить ${escapeHtml(title(p.name))}">+</button></div></div></article>`).join('')}
@@ -81,17 +93,26 @@ $('#testPurchase').onclick=async()=>{
  finally{button.disabled=false}
 };
 async function api(path,opt){
- const url = API_BASE.replace(/\/$/,'') + path;
- const r = await fetch(url,opt);
- const type = r.headers.get('content-type') || '';
- const raw = await r.text();
- if (!type.includes('application/json')) {
-   throw Error('Сервер API вернул не JSON (HTTP '+r.status+'). Проверьте API_BASE и запущенный bot.py: '+raw.slice(0,90).replace(/\s+/g,' '));
+ const bases=API_BASE&&location.origin!==API_BASE?[API_BASE,'']:[''];
+ let lastError=null;
+ for(const base of bases){
+  const url=(base.replace(/\/$/,''))+path;
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),4000);
+  let r;
+  try{ r=await fetch(url,{...opt,signal:controller.signal}); }catch(e){ lastError=e; continue; }finally{ clearTimeout(timer); }
+  const type=r.headers.get('content-type')||'';
+  const raw=await r.text();
+  if(!type.includes('application/json')){
+   lastError=Error('Сервер API вернул не JSON (HTTP '+r.status+'). Проверьте API_BASE и запущенный bot.py: '+raw.slice(0,90).replace(/\s+/g,' '));
+   continue;
+  }
+  let data;
+  try{ data=JSON.parse(raw); }catch(_){ lastError=Error('Сервер вернул некорректный JSON (HTTP '+r.status+')'); continue; }
+  if(!r.ok) throw Error(data.error||'Ошибка запроса HTTP '+r.status);
+  return data;
  }
- let data;
- try { data = JSON.parse(raw); } catch (_) { throw Error('Сервер вернул некорректный JSON (HTTP '+r.status+')'); }
- if(!r.ok) throw Error(data.error || 'Ошибка запроса HTTP '+r.status);
- return data;
+ throw lastError||Error('Сервер API недоступен');
 }
 const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
 async function renderDays(){
@@ -178,5 +199,8 @@ async function loadProfile(){
   }).join(''):'Пока нет записей или покупок.';
  }catch(e){$('#profileNote').textContent='Не удалось загрузить профиль: '+(e.message==='noauth'?'откройте Mini App через кнопку бота в Telegram':e.message)}
 }
-renderCart();init();loadProfile();
+renderCart();init();
+if(tg)loadProfile();
+else if(document.readyState==='complete')loadTelegramSdk();
+else window.addEventListener('load',loadTelegramSdk,{once:true});
 </script></body></html>

@@ -41,7 +41,7 @@ async def api_promo(req):
         return err("Некорректный JSON")
     if not isinstance(b, dict):
         return err("Некорректный JSON")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         svc = await session.scalar(
             select(Service).where(
                 Service.id == b.get("service_id"), Service.active == 1
@@ -69,7 +69,7 @@ async def api_book(req):
         return err("Откройте приложение из Telegram", 401)
 
     day, tm = b.get("date", ""), b.get("time", "")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         # Блокировка дня сериализует проверку слота и вставку записи,
         # чтобы две одновременные брони не заняли одно время.
         await database.lock_day(session, day if isinstance(day, str) else None)
@@ -102,7 +102,7 @@ async def api_book(req):
             prices=[LabeledPrice(label=service_name, amount=amount(price))],
         )
     except TelegramAPIError:
-        async with database.session_scope() as session:
+        async with database.async_session() as session:
             await session.execute(
                 update(Booking)
                 .where(Booking.id == booking_id)
@@ -125,7 +125,7 @@ async def api_test_booking(req):
         return err("Откройте приложение из Telegram", 401)
 
     day, tm = b.get("date", ""), b.get("time", "")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         await database.lock_day(session, day if isinstance(day, str) else None)
         svc = await session.scalar(
             select(Service).where(

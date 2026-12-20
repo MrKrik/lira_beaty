@@ -32,7 +32,7 @@ def _filter_category(rows: list, value: str | None, key: str = "category") -> li
 
 
 async def api_services(req):
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         result = await session.execute(
             select(
                 Service.id,
@@ -59,7 +59,7 @@ async def api_services(req):
 
 
 async def api_products(req):
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         result = await session.execute(
             select(
                 Product.id,
@@ -82,7 +82,7 @@ async def api_products(req):
 
 async def api_categories(_):
     """Категории товаров и услуг с количеством активных позиций."""
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         product_rows = await session.execute(
             select(Product.category).where(Product.active == 1)
         )
@@ -101,7 +101,7 @@ async def api_categories(_):
 async def api_slots(req):
     duration = 60
     service_id = req.query.get("service_id")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         if service_id is not None:
             try:
                 service_id = int(service_id)
@@ -125,7 +125,7 @@ async def api_availability(req):
         service_id = int(req.query.get("service_id", ""))
     except ValueError:
         return err("Услуга не найдена")
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         duration = await session.scalar(
             select(Service.duration).where(
                 Service.id == service_id, Service.active == 1

@@ -45,7 +45,7 @@ async def api_test_purchase(req):
         if quantities[product_id] > 99:
             return err("Количество одного товара не может превышать 99")
 
-    async with database.session_scope() as session:
+    async with database.async_session() as session:
         order_items = []
         total = 0
         for product_id, quantity in quantities.items():

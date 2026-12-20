@@ -85,6 +85,15 @@ async def session_scope(session_factory: async_sessionmaker | None = None):
             raise
 
 
+def async_session(session_factory: async_sessionmaker | None = None):
+    """Возвращает асинхронную сессию для ``async with async_session() as session``.
+
+    Внутри используется ``async_sessionmaker`` (SessionLocal): при успешном
+    выходе из блока транзакция фиксируется, при исключении — откатывается.
+    """
+    return session_scope(session_factory)
+
+
 async def lock_key(session: AsyncSession, key: str) -> None:
     """Транзакционная advisory-блокировка PostgreSQL до конца транзакции."""
     await session.execute(
@@ -184,6 +193,7 @@ __all__ = [
     "SEED_PRODUCTS",
     "SEED_SERVICES",
     "SessionLocal",
+    "async_session",
     "close_db",
     "engine",
     "init_db",

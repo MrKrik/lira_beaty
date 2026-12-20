@@ -57,7 +57,7 @@ async def collect_health(bot: Bot | None) -> dict:
     checks = []
 
     try:
-        async with database.session_scope() as session:
+        async with database.async_session() as session:
             await session.execute(text("select 1"))
             counts = {
                 "services": int(
@@ -89,7 +89,7 @@ async def collect_health(bot: Bot | None) -> dict:
         checks.append(_check("database", "База данных", False, _short_error(exc)))
 
     try:
-        async with database.session_scope() as session:
+        async with database.async_session() as session:
             services = int(
                 await session.scalar(
                     select(func.count()).where(
