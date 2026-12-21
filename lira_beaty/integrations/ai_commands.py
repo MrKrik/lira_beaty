@@ -8,19 +8,29 @@
 import asyncio
 import json
 import re
+import threading
 import time
 import uuid
 from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Literal
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.pool import NullPool
 
-from ..infrastructure import database
-from ..infrastructure.config import AI_PENDING_TTL, OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_TIMEOUT, SYMBOL
+from ..infrastructure import database, state
+from ..infrastructure.config import (
+    AI_PENDING_TTL,
+    OLLAMA_CONNECT_TIMEOUT,
+    OLLAMA_HOST,
+    OLLAMA_MODEL,
+    OLLAMA_POOL_SIZE,
+    OLLAMA_TIMEOUT,
+    SYMBOL,
+)
 from ..infrastructure.models import Product, Service
 
 try:
@@ -138,7 +148,59 @@ TYPE_GENITIVE = {
 # Длительность новой услуги, созданной через AI (в минутах).
 DEFAULT_SERVICE_DURATION = 60
 
-_pending: dict[str, dict] = {}
+# Общий пул HTTP-соединений к Ollama: клиент создаётся один раз на процесс
+# и переиспользуется из рабочих потоков (httpx.Client потокобезопасен).
+_ollama_clients: dict[tuple, tuple[object, object]] = {}
+_ollama_lock = threading.Lock()
+
+
+def _safe_close_client(client) -> None:
+    close = getattr(client, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _get_ollama_client(timeout: float | None = None):
+    """Возвращает общий клиент Ollama с пулом соединений и таймаутами."""
+    if ollama is None:
+        raise AiUnavailable(
+            "Не установлен пакет ollama. Выполните: pip install -r requirements.txt"
+        )
+    total = OLLAMA_TIMEOUT if timeout is None else float(timeout)
+    connect = (
+        min(OLLAMA_CONNECT_TIMEOUT, total)
+        if total > 0
+        else OLLAMA_CONNECT_TIMEOUT
+    )
+    key = (OLLAMA_HOST, round(total, 3), OLLAMA_POOL_SIZE)
+    with _ollama_lock:
+        entry = _ollama_clients.get(key)
+        if entry is not None and entry[0] is ollama:
+            return entry[1]
+        client = ollama.Client(
+            host=OLLAMA_HOST or None,
+            timeout=httpx.Timeout(total, connect=connect),
+            limits=httpx.Limits(
+                max_connections=max(1, OLLAMA_POOL_SIZE),
+                max_keepalive_connections=max(1, OLLAMA_POOL_SIZE // 2),
+            ),
+        )
+        _ollama_clients[key] = (ollama, client)
+    if entry is not None:
+        _safe_close_client(entry[1])
+    return client
+
+
+def close_ollama() -> None:
+    """Закрывает пул соединений Ollama при остановке процесса."""
+    with _ollama_lock:
+        clients = [client for _, client in _ollama_clients.values()]
+        _ollama_clients.clear()
+    for client in clients:
+        _safe_close_client(client)
 
 
 def format_parsed(parsed: dict) -> str:
@@ -323,10 +385,7 @@ def parse_command(
     if system_prompt is None:
         system_prompt = _build_prompt_sync(text)
     try:
-        client = ollama.Client(
-            host=OLLAMA_HOST or None,
-            timeout=OLLAMA_TIMEOUT,
-        )
+        client = _get_ollama_client()
         response = client.chat(
             model=model or OLLAMA_MODEL,
             messages=[
@@ -336,6 +395,8 @@ def parse_command(
             format=ListingProfile.model_json_schema(),
             options={"temperature": 0},
         )
+    except AiUnavailable:
+        raise
     except Exception as exc:
         raise _wrap_ollama_error(exc) from exc
 
@@ -367,11 +428,10 @@ def check_ollama() -> dict:
     if ollama is None:
         return {"ok": False, "detail": "пакет ollama не установлен"}
     try:
-        client = ollama.Client(
-            host=OLLAMA_HOST or None,
-            timeout=min(OLLAMA_TIMEOUT, 10),
-        )
+        client = _get_ollama_client(timeout=min(OLLAMA_TIMEOUT, 10))
         models = [item.model for item in client.list().models]
+    except AiUnavailable as exc:
+        return {"ok": False, "detail": str(exc)}
     except Exception as exc:
         return {
             "ok": False,
@@ -996,37 +1056,39 @@ async def _apply_in_session(
     return _result(False, action, "Неизвестное действие")
 
 
-def _cleanup_pending() -> None:
-    cutoff = time.time() - AI_PENDING_TTL
-    for key, item in list(_pending.items()):
-        if item["created"] < cutoff:
-            _pending.pop(key, None)
+async def create_pending(parsed: dict, *, source: str, user_id: int | None = None, text: str = "") -> str:
+    """Сохраняет разобранную команду в Redis до подтверждения и возвращает её id.
 
-
-def create_pending(parsed: dict, *, source: str, user_id: int | None = None, text: str = "") -> str:
-    """Сохраняет разобранную команду до подтверждения и возвращает её id."""
-    _cleanup_pending()
+    TTL задаёт ``AI_PENDING_TTL``: по истечении срока заявка исчезает сама.
+    """
     pending_id = uuid.uuid4().hex[:12]
-    _pending[pending_id] = {
+    payload = {
         "parsed": parsed,
         "source": source,
         "user_id": user_id,
         "text": text,
         "created": time.time(),
     }
+    await state.get_state_store().set_json(
+        state.pending_key(pending_id), payload, AI_PENDING_TTL
+    )
     return pending_id
 
 
-def get_pending(pending_id: str) -> dict | None:
-    _cleanup_pending()
-    return _pending.get(pending_id)
+async def get_pending(pending_id: str) -> dict | None:
+    if not isinstance(pending_id, str) or not pending_id:
+        return None
+    return await state.get_state_store().get_json(state.pending_key(pending_id))
 
 
-def pop_pending(pending_id: str) -> dict | None:
-    _cleanup_pending()
-    return _pending.pop(pending_id, None)
+async def pop_pending(pending_id: str) -> dict | None:
+    """Атомарно читает и удаляет заявку: подтвердить её сможет только один обработчик."""
+    if not isinstance(pending_id, str) or not pending_id:
+        return None
+    return await state.get_state_store().pop_json(state.pending_key(pending_id))
 
 
-def cancel_pending(pending_id: str) -> bool:
-    _cleanup_pending()
-    return _pending.pop(pending_id, None) is not None
+async def cancel_pending(pending_id: str) -> bool:
+    if not isinstance(pending_id, str) or not pending_id:
+        return False
+    return await state.get_state_store().delete(state.pending_key(pending_id))

@@ -11,8 +11,10 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 
 from lira_beaty.bot.handlers import setup_routers
+from lira_beaty.integrations.ai_commands import close_ollama
 from lira_beaty.infrastructure.config import TOKEN, WEBAPP_URL
 from lira_beaty.infrastructure.database import close_db, init_db
+from lira_beaty.infrastructure.state import close_state
 from lira_beaty.main import setup_commands
 
 
@@ -35,6 +37,8 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
+        close_ollama()
+        await close_state()
         await close_db()
 
 

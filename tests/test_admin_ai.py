@@ -11,6 +11,13 @@ from lira_beaty.integrations.ai_commands import (
     get_pending,
 )
 
+try:
+    from tests._pg import run
+    from tests._state import use_memory_state
+except ImportError:  # discover -s tests
+    from _pg import run
+    from _state import use_memory_state
+
 ai_mod = importlib.import_module("lira_beaty.admin.ai")
 
 
@@ -46,6 +53,9 @@ CANDIDATE = {
 
 
 class AdminAiApiTests(unittest.TestCase):
+    def setUp(self):
+        use_memory_state(self)
+
     def test_parse_returns_candidates_confidence_and_can_apply(self):
         analysis = {
             "candidates": [CANDIDATE],
@@ -68,7 +78,7 @@ class AdminAiApiTests(unittest.TestCase):
         self.assertEqual(data["candidates"], [CANDIDATE])
         self.assertEqual(data["parsed"]["name"], "маникбр")
         self.assertTrue(data["id"])
-        cancel_pending(data["id"])
+        run(cancel_pending(data["id"]))
 
     def test_parse_unknown_action_not_applyable(self):
         unknown = dict(PARSED, action="unknown")
@@ -83,10 +93,12 @@ class AdminAiApiTests(unittest.TestCase):
         data = payload(response)
         self.assertFalse(data["can_apply"])
         self.assertEqual(data["candidates"], [])
-        cancel_pending(data["id"])
+        run(cancel_pending(data["id"]))
 
     def test_confirm_with_choice_applies_candidate(self):
-        pending_id = create_pending(dict(PARSED), source="web", text="маникбр")
+        pending_id = run(
+            create_pending(dict(PARSED), source="web", text="маникбр")
+        )
         chosen = dict(
             PARSED,
             item_type="service",
@@ -110,10 +122,12 @@ class AdminAiApiTests(unittest.TestCase):
         self.assertEqual(payload(response), result)
         self.assertEqual(pick.call_args.args[1:], ("service", 4))
         apply.assert_called_once_with(chosen)
-        self.assertIsNone(get_pending(pending_id))
+        self.assertIsNone(run(get_pending(pending_id)))
 
     def test_confirm_invalid_choice_keeps_pending(self):
-        pending_id = create_pending(dict(PARSED), source="web", text="маникбр")
+        pending_id = run(
+            create_pending(dict(PARSED), source="web", text="маникбр")
+        )
         try:
             with patch.object(
                 ai_mod, "with_candidate", side_effect=AiError("Кандидат не найден")
@@ -128,12 +142,14 @@ class AdminAiApiTests(unittest.TestCase):
 
             self.assertEqual(response.status, 400)
             self.assertIn("Кандидат не найден", payload(response)["error"])
-            self.assertIsNotNone(get_pending(pending_id))
+            self.assertIsNotNone(run(get_pending(pending_id)))
         finally:
-            cancel_pending(pending_id)
+            run(cancel_pending(pending_id))
 
     def test_confirm_without_choice_uses_parsed(self):
-        pending_id = create_pending(dict(PARSED), source="web", text="маникбр")
+        pending_id = run(
+            create_pending(dict(PARSED), source="web", text="маникбр")
+        )
         result = {"ok": True, "action": "update", "message": "Готово."}
         with patch.object(ai_mod, "apply_command", return_value=result) as apply:
             response = asyncio.run(
@@ -142,7 +158,7 @@ class AdminAiApiTests(unittest.TestCase):
 
         self.assertEqual(response.status, 200)
         apply.assert_called_once_with(PARSED)
-        self.assertIsNone(get_pending(pending_id))
+        self.assertIsNone(run(get_pending(pending_id)))
 
 
 if __name__ == "__main__":

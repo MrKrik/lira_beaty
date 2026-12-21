@@ -19,6 +19,7 @@ from ..integrations.ai_commands import (
     with_candidate,
 )
 from ..infrastructure.config import OLLAMA_MODEL
+from ..infrastructure.state import StateUnavailable
 
 
 def _err(message: str, status: int = 400) -> web.Response:
@@ -59,7 +60,10 @@ async def ai_parse(request: web.Request) -> web.Response:
         )
 
     analysis = await analyze_command(parsed)
-    pending_id = create_pending(parsed, source="web", text=text)
+    try:
+        pending_id = await create_pending(parsed, source="web", text=text)
+    except StateUnavailable as exc:
+        return _err(str(exc), 503)
     return web.json_response(
         {
             "id": pending_id,
@@ -82,7 +86,10 @@ async def ai_parse(request: web.Request) -> web.Response:
 async def ai_confirm(request: web.Request) -> web.Response:
     body = await _json_body(request)
     pending_id = body.get("id") if body else None
-    item = get_pending(pending_id) if isinstance(pending_id, str) else None
+    try:
+        item = await get_pending(pending_id) if isinstance(pending_id, str) else None
+    except StateUnavailable as exc:
+        return _err(str(exc), 503)
     if not item or item["source"] != "web":
         return _err("Заявка не найдена или истекла", 404)
     parsed = item["parsed"]
@@ -94,7 +101,14 @@ async def ai_confirm(request: web.Request) -> web.Response:
             parsed = await with_candidate(parsed, choice.get("kind"), choice.get("id"))
         except AiError as exc:
             return _err(str(exc))
-    pop_pending(pending_id)
+    # Атомарно забираем заявку: при нескольких экземплярах применить её
+    # сможет только один запрос, остальные получат 404 «истекла».
+    try:
+        popped = await pop_pending(pending_id)
+    except StateUnavailable as exc:
+        return _err(str(exc), 503)
+    if popped is None:
+        return _err("Заявка не найдена или истекла", 404)
     try:
         result = await apply_command(parsed)
     except Exception as exc:
@@ -107,8 +121,16 @@ async def ai_confirm(request: web.Request) -> web.Response:
 async def ai_cancel(request: web.Request) -> web.Response:
     body = await _json_body(request)
     pending_id = body.get("id") if body else None
-    item = get_pending(pending_id) if isinstance(pending_id, str) else None
+    try:
+        item = await get_pending(pending_id) if isinstance(pending_id, str) else None
+    except StateUnavailable as exc:
+        return _err(str(exc), 503)
     if not item or item["source"] != "web":
         return _err("Заявка не найдена или истекла", 404)
-    cancel_pending(pending_id)
+    try:
+        removed = await cancel_pending(pending_id)
+    except StateUnavailable as exc:
+        return _err(str(exc), 503)
+    if not removed:
+        return _err("Заявка не найдена или истекла", 404)
     return web.json_response({"ok": True, "message": "Действие отменено."})

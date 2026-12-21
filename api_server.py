@@ -13,9 +13,11 @@ from pathlib import Path
 from aiogram import Bot
 from aiohttp import web
 
+from lira_beaty.integrations.ai_commands import close_ollama
 from lira_beaty.main import write_client_config
 from lira_beaty.infrastructure.config import PORT, TOKEN
 from lira_beaty.infrastructure.database import close_db, init_db
+from lira_beaty.infrastructure.state import close_state
 from lira_beaty.web.app import create_app
 
 
@@ -46,6 +48,8 @@ async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
         await runner.cleanup()
         if bot is not None:
             await bot.session.close()
+        close_ollama()
+        await close_state()
         await close_db()
 
 

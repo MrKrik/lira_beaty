@@ -16,8 +16,10 @@ from aiogram.types import (
 )
 
 from .web.app import create_app
+from .integrations.ai_commands import close_ollama
 from .infrastructure.config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
 from .infrastructure.database import close_db, init_db
+from .infrastructure.state import close_state
 from .bot.handlers import setup_routers
 
 DEFAULT_COMMANDS = [
@@ -85,6 +87,8 @@ async def main() -> None:
     finally:
         await runner.cleanup()
         await bot.session.close()
+        close_ollama()
+        await close_state()
         await close_db()
 
 

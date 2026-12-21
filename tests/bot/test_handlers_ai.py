@@ -6,6 +6,13 @@ from unittest.mock import patch
 from lira_beaty.integrations.ai_commands import cancel_pending, create_pending
 from lira_beaty.bot.handlers import ai as ai_handler
 
+try:
+    from tests._pg import run
+    from tests._state import use_memory_state
+except ImportError:  # discover -s tests
+    from _pg import run
+    from _state import use_memory_state
+
 PARSED = {
     "action": "publish",
     "item_type": "service",
@@ -71,6 +78,9 @@ class FakeCallbackQuery:
 
 
 class TelegramAiConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        use_memory_state(self)
+
     def test_confirmation_is_sent_as_html(self):
         message = FakeMessage()
         with (
@@ -126,7 +136,7 @@ class TelegramAiConfirmationTests(unittest.TestCase):
         self.assertIn(":s:", pick[0])
         self.assertTrue(any(cb.startswith("ai:confirm:") for cb in callbacks))
         # Очищаем pending, созданный обработчиком.
-        cancel_pending(pick[0].split(":")[2])
+        run(cancel_pending(pick[0].split(":")[2]))
 
     def test_not_confident_with_candidates_offers_pick_without_confirm(self):
         message = FakeMessage("Убери маникбр")
@@ -151,7 +161,7 @@ class TelegramAiConfirmationTests(unittest.TestCase):
         self.assertEqual(len(pick), 1)
         self.assertTrue(all(not cb.startswith("ai:confirm:") for cb in callbacks))
         self.assertTrue(any(cb.startswith("ai:cancel:") for cb in callbacks))
-        cancel_pending(pick[0].split(":")[2])
+        run(cancel_pending(pick[0].split(":")[2]))
 
     def test_not_confident_without_candidates_does_not_ask_confirm(self):
         message = FakeMessage("Убери педикюр")
@@ -186,11 +196,13 @@ class TelegramAiConfirmationTests(unittest.TestCase):
         self.assertIn("изменения не применены", text)
 
     def test_pick_callback_applies_chosen_candidate(self):
-        pending_id = create_pending(
-            dict(PARSED, action="update", name="маникбр"),
-            source="telegram",
-            user_id=1,
-            text="подними цену на маникбр",
+        pending_id = run(
+            create_pending(
+                dict(PARSED, action="update", name="маникбр"),
+                source="telegram",
+                user_id=1,
+                text="подними цену на маникбр",
+            )
         )
         cq = FakeCallbackQuery(f"ai:pick:{pending_id}:s:4")
         chosen = dict(PARSED, name="Маникюр + покрытие", category="ногти")
@@ -211,8 +223,10 @@ class TelegramAiConfirmationTests(unittest.TestCase):
         self.assertIn("Цена услуги изменена.", edited)
 
     def test_confirm_callback_applies_parsed(self):
-        pending_id = create_pending(
-            dict(PARSED), source="telegram", user_id=1, text="добавь маникюр"
+        pending_id = run(
+            create_pending(
+                dict(PARSED), source="telegram", user_id=1, text="добавь маникюр"
+            )
         )
         cq = FakeCallbackQuery(f"ai:confirm:{pending_id}")
         with (

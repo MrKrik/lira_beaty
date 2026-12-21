@@ -1,4 +1,4 @@
-"""Авторизация в веб-админ-панели: пароль и подписанная cookie."""
+"""Авторизация в веб-админ-панели: пароль, подписанная cookie и лимит входов в Redis."""
 
 import hashlib
 import hmac
@@ -6,18 +6,18 @@ import time
 
 from aiohttp import web
 
+from ..infrastructure import state
 from ..infrastructure.config import (
     ADMIN_PASSWORD,
     ADMIN_SECRET,
     ADMIN_SESSION_TTL,
     API_BASE_URL,
 )
+from ..infrastructure.state import StateUnavailable
 
 COOKIE_NAME = "lira_admin"
 MAX_FAILS = 10
 FAIL_WINDOW = 600
-
-_failures: dict[str, list[float]] = {}
 
 
 def _signature(expires: int) -> str:
@@ -50,11 +50,15 @@ def is_authenticated(request: web.Request) -> bool:
     )
 
 
-def _is_blocked(ip: str) -> bool:
-    now = time.time()
-    attempts = [t for t in _failures.get(ip, []) if now - t < FAIL_WINDOW]
-    _failures[ip] = attempts
-    return len(attempts) >= MAX_FAILS
+async def _is_blocked(ip: str) -> bool:
+    attempts = await state.get_state_store().login_failures(ip, FAIL_WINDOW)
+    return attempts >= MAX_FAILS
+
+
+def _state_unavailable(exc: Exception) -> web.Response:
+    return web.json_response(
+        {"error": f"Сервис входа временно недоступен. {exc}"}, status=503
+    )
 
 
 @web.middleware
@@ -82,7 +86,11 @@ async def login(request: web.Request) -> web.Response:
             status=503,
         )
     ip = request.remote or "?"
-    if _is_blocked(ip):
+    try:
+        blocked = await _is_blocked(ip)
+    except StateUnavailable as exc:
+        return _state_unavailable(exc)
+    if blocked:
         return web.json_response(
             {"error": "Слишком много неудачных попыток. Повторите через 10 минут."},
             status=429,
@@ -95,10 +103,16 @@ async def login(request: web.Request) -> web.Response:
     if not isinstance(password, str) or not hmac.compare_digest(
         password.encode(), ADMIN_PASSWORD.encode()
     ):
-        _failures.setdefault(ip, []).append(time.time())
+        try:
+            await state.get_state_store().record_login_failure(ip, FAIL_WINDOW)
+        except StateUnavailable as exc:
+            return _state_unavailable(exc)
         return web.json_response({"error": "Неверный пароль"}, status=401)
 
-    _failures.pop(ip, None)
+    try:
+        await state.get_state_store().clear_login_failures(ip)
+    except StateUnavailable as exc:
+        return _state_unavailable(exc)
     response = web.json_response({"ok": True})
     response.set_cookie(
         COOKIE_NAME,

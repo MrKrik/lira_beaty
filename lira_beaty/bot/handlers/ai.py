@@ -27,6 +27,7 @@ from ...integrations.ai_commands import (
     with_candidate,
 )
 from ...infrastructure.config import ADMINS
+from ...infrastructure.state import StateUnavailable
 from .filters import admin_only
 
 router = Router()
@@ -89,6 +90,14 @@ def _candidates_block(candidates: list[dict]) -> str:
     return "\n\nПохожие позиции каталога:\n" + "\n".join(lines)
 
 
+async def _drop_pending(pending_id: str) -> None:
+    """Удаляет заявку, если она ещё нужна; ошибка Redis не должна мешать ответу."""
+    try:
+        await cancel_pending(pending_id)
+    except StateUnavailable:
+        pass
+
+
 @router.message(admin_only, F.text)
 async def ai_text(m: Message):
     text = (m.text or "").strip()
@@ -116,15 +125,20 @@ async def ai_text(m: Message):
             parse_mode="HTML",
         )
 
-    pending_id = create_pending(
-        parsed, source="telegram", user_id=m.from_user.id, text=text
-    )
+    try:
+        pending_id = await create_pending(
+            parsed, source="telegram", user_id=m.from_user.id, text=text
+        )
+    except StateUnavailable as exc:
+        return await m.answer(
+            f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
+        )
     label = ACTION_LABELS.get(parsed["action"], parsed["action"])
     type_label = TYPE_LABELS.get(parsed["item_type"], parsed["item_type"])
     category = parsed.get("category") or "другое"
 
     if parsed["action"] == "unknown" or not parsed.get("name"):
-        cancel_pending(pending_id)
+        await _drop_pending(pending_id)
         return await m.answer(
             "🧠 <b>Разобрано нейросетью</b>\n"
             f"{_parsed_block(parsed)}\n"
@@ -149,7 +163,7 @@ async def ai_text(m: Message):
 
     if not analysis["can_apply"]:
         if not candidates:
-            cancel_pending(pending_id)
+            await _drop_pending(pending_id)
             return await m.answer(
                 f"{header}\n\n"
                 "Похожих позиций в каталоге не найдено — изменения не применены. "
@@ -186,7 +200,10 @@ async def ai_decision(cq: CallbackQuery):
     elif len(parts) != 3 or decision not in ("confirm", "cancel"):
         return await cq.answer("Неизвестное действие", show_alert=True)
 
-    item = get_pending(pending_id)
+    try:
+        item = await get_pending(pending_id)
+    except StateUnavailable as exc:
+        return await cq.answer(str(exc), show_alert=True)
     if not item or item["source"] != "telegram":
         return await cq.answer(
             "Заявка не найдена или истекла. Отправьте команду заново.",
@@ -210,7 +227,15 @@ async def ai_decision(cq: CallbackQuery):
     parsed_block = _parsed_block(parsed)
 
     if decision == "cancel":
-        cancel_pending(pending_id)
+        try:
+            removed = await cancel_pending(pending_id)
+        except StateUnavailable as exc:
+            return await cq.answer(str(exc), show_alert=True)
+        if not removed:
+            return await cq.answer(
+                "Заявка не найдена или истекла. Отправьте команду заново.",
+                show_alert=True,
+            )
         if cq.message:
             await cq.message.edit_text(
                 f"❌ Действие отменено.\n{parsed_block}",
@@ -219,7 +244,19 @@ async def ai_decision(cq: CallbackQuery):
             )
         return await cq.answer("Отменено")
 
-    pop_pending(pending_id)
+    # Атомарно забираем заявку: при нескольких экземплярах применить её
+    # сможет только один обработчик, остальные увидят «истекла».
+    try:
+        popped = await pop_pending(pending_id)
+    except StateUnavailable as exc:
+        return await cq.answer(str(exc), show_alert=True)
+    if popped is None:
+        return await cq.answer(
+            "Заявка не найдена или истекла. Отправьте команду заново.",
+            show_alert=True,
+        )
+    if decision == "confirm":
+        parsed = popped["parsed"]
     try:
         result = await apply_command(parsed)
     except Exception as exc:

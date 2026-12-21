@@ -159,9 +159,29 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         "AI-ассистент (Ollama)", "Число от 0.1 до 600.", default="60",
     ),
     SettingField(
+        "OLLAMA_CONNECT_TIMEOUT",
+        "Таймаут подключения, сек (OLLAMA_CONNECT_TIMEOUT)",
+        "AI-ассистент (Ollama)", "Число от 0.1 до 60.", default="5",
+    ),
+    SettingField(
+        "OLLAMA_POOL_SIZE", "Пул соединений (OLLAMA_POOL_SIZE)",
+        "AI-ассистент (Ollama)", "Целое от 1 до 100.", default="10",
+    ),
+    SettingField(
         "AI_PENDING_TTL", "Ожидание подтверждения, сек (AI_PENDING_TTL)",
         "AI-ассистент (Ollama)",
         "Сколько секунд ждать подтверждения AI-команды.", default="600",
+    ),
+    SettingField(
+        "REDIS_URL", "Подключение к Redis (REDIS_URL)", "Состояние (Redis)",
+        "redis://localhost:6379/0; пусто — состояние в памяти процесса "
+        "(не разделяется между экземплярами).",
+        secret=True,
+        default="redis://localhost:6379/0",
+    ),
+    SettingField(
+        "REDIS_TIMEOUT", "Таймаут Redis, сек (REDIS_TIMEOUT)",
+        "Состояние (Redis)", "Число от 0.1 до 60.", default="2",
     ),
     SettingField(
         "DATABASE_URL", "Подключение к БД (DATABASE_URL)", "База данных",
@@ -404,6 +424,27 @@ def validate_database_url(result: dict[str, str], errors: list[str]) -> None:
         )
 
 
+def validate_redis_url(result: dict[str, str], errors: list[str]) -> None:
+    """Проверяет REDIS_URL (пусто допустимо — тогда состояние в памяти)."""
+    key = "REDIS_URL"
+    url = result.get(key, "")
+    if not url:
+        return
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        errors.append(f"{key}: некорректный адрес или порт в строке подключения")
+        return
+    if parsed.scheme not in ("redis", "rediss", "unix"):
+        errors.append(
+            f"{key}: укажите строку подключения Redis (redis://localhost:6379/0)"
+        )
+        return
+    if parsed.scheme in ("redis", "rediss") and not parsed.hostname:
+        errors.append(f"{key}: нужен формат redis://ХОСТ:ПОРТ/НОМЕР_БАЗЫ")
+
+
 def validate_settings(values: dict[str, str]) -> dict[str, str]:
     """Проверяет и нормализует значения формы. При ошибках бросает ValueError."""
     result: dict[str, str] = {}
@@ -517,7 +558,11 @@ def validate_settings(values: dict[str, str]) -> dict[str, str]:
     require("OLLAMA_MODEL")
     url("OLLAMA_HOST", required=False)
     number("OLLAMA_TIMEOUT", 0.1, 600)
+    number("OLLAMA_CONNECT_TIMEOUT", 0.1, 60)
+    integer("OLLAMA_POOL_SIZE", 1, 100)
     integer("AI_PENDING_TTL", 1, 86400)
+    validate_redis_url(result, errors)
+    number("REDIS_TIMEOUT", 0.1, 60)
     validate_database_url(result, errors)
 
     if errors:

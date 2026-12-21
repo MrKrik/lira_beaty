@@ -66,4 +66,13 @@ ADMIN_PORT = int(os.getenv("ADMIN_PORT", str(PORT + 1)))
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b").strip() or "qwen2.5:1.5b"
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "").strip()
 OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "60"))
+# Таймаут установки соединения и размер пула HTTP-соединений к Ollama.
+OLLAMA_CONNECT_TIMEOUT = float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "5"))
+OLLAMA_POOL_SIZE = int(os.getenv("OLLAMA_POOL_SIZE", "10"))
+# Сколько секунд ждать подтверждения разобранной AI-команды.
 AI_PENDING_TTL = int(os.getenv("AI_PENDING_TTL", "600"))
+
+# Redis для временного состояния (AI-заявки, лимиты входа).
+# Пусто — состояние хранится в памяти процесса (не для нескольких экземпляров).
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+REDIS_TIMEOUT = float(os.getenv("REDIS_TIMEOUT", "2"))

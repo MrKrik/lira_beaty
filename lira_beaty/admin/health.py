@@ -13,7 +13,7 @@ from sqlalchemy import func, select, text
 
 from ..integrations.ai_commands import check_ollama
 from ..domain.booking import amount, free_slots
-from ..infrastructure import database
+from ..infrastructure import database, state
 from ..infrastructure.config import (
     API_BASE_URL,
     CLOSE_HOUR,
@@ -103,6 +103,19 @@ async def collect_health(bot: Bot | None) -> dict:
         )
     except Exception as exc:
         checks.append(_check("catalog", "Каталог услуг", False, _short_error(exc)))
+
+    try:
+        state_status = await state.get_state_store().check()
+    except Exception as exc:
+        state_status = {"ok": False, "detail": _short_error(exc)}
+    checks.append(
+        _check(
+            "redis",
+            "Состояние (Redis)",
+            state_status["ok"],
+            state_status["detail"],
+        )
+    )
 
     index_file = STATIC_DIR / "index.html"
     config_file = STATIC_DIR / "config.js"

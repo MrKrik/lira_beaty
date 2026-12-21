@@ -3,12 +3,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+
 from lira_beaty.integrations import ai_commands
 
 try:
     from tests._pg import TestDatabase, run
+    from tests._state import use_memory_state
 except ImportError:  # discover -s tests
     from _pg import TestDatabase, run
+    from _state import use_memory_state
 
 
 CATALOG_SQL = (
@@ -427,6 +431,9 @@ class ApplyCommandTests(CatalogTestCase):
 
 
 class PendingTests(unittest.TestCase):
+    def setUp(self):
+        self.store = use_memory_state(self)
+
     def test_pending_lifecycle(self):
         parsed = {
             "action": "publish",
@@ -435,25 +442,102 @@ class PendingTests(unittest.TestCase):
             "name": "Тест",
             "price": 100,
         }
-        pending_id = ai_commands.create_pending(parsed, source="web", text="тест")
-        self.assertEqual(ai_commands.get_pending(pending_id)["parsed"], parsed)
-        self.assertIsNotNone(ai_commands.pop_pending(pending_id))
-        self.assertIsNone(ai_commands.get_pending(pending_id))
+        pending_id = run(
+            ai_commands.create_pending(parsed, source="web", text="тест")
+        )
+        self.assertEqual(
+            run(ai_commands.get_pending(pending_id))["parsed"], parsed
+        )
+        self.assertIsNotNone(run(ai_commands.pop_pending(pending_id)))
+        self.assertIsNone(run(ai_commands.get_pending(pending_id)))
 
     def test_cancel_removes_pending(self):
-        pending_id = ai_commands.create_pending(
-            {
-                "action": "delete",
-                "item_type": "product",
-                "category": "мебель",
-                "name": "Стол",
-                "price": 0,
-            },
-            source="telegram",
-            user_id=1,
+        pending_id = run(
+            ai_commands.create_pending(
+                {
+                    "action": "delete",
+                    "item_type": "product",
+                    "category": "мебель",
+                    "name": "Стол",
+                    "price": 0,
+                },
+                source="telegram",
+                user_id=1,
+            )
         )
-        self.assertTrue(ai_commands.cancel_pending(pending_id))
-        self.assertFalse(ai_commands.cancel_pending(pending_id))
+        self.assertTrue(run(ai_commands.cancel_pending(pending_id)))
+        self.assertFalse(run(ai_commands.cancel_pending(pending_id)))
+
+
+class OllamaClientPoolTests(unittest.TestCase):
+    """Общий клиент Ollama: пул соединений и явные таймауты."""
+
+    def setUp(self):
+        ai_commands.close_ollama()
+        self.addCleanup(ai_commands.close_ollama)
+
+    def test_client_is_reused_with_pool_and_timeouts(self):
+        calls = []
+        payload = {
+            "action": "publish",
+            "item_type": "product",
+            "category": "мебель",
+            "name": "стол",
+            "price": 10,
+        }
+
+        class FakeOllama:
+            def Client(self, **kwargs):  # noqa: N802 - имитация ollama.Client
+                calls.append(kwargs)
+
+                class Client:
+                    def chat(self, **chat_kwargs):
+                        return SimpleNamespace(
+                            message=SimpleNamespace(content=json.dumps(payload))
+                        )
+
+                return Client()
+
+        with patch.object(ai_commands, "ollama", FakeOllama()):
+            ai_commands.parse_command("выложи стол", system_prompt="sys")
+            ai_commands.parse_command("выложи стол", system_prompt="sys")
+
+        self.assertEqual(len(calls), 1)
+        timeout = calls[0]["timeout"]
+        self.assertIsInstance(timeout, httpx.Timeout)
+        self.assertEqual(timeout.read, ai_commands.OLLAMA_TIMEOUT)
+        self.assertEqual(timeout.connect, ai_commands.OLLAMA_CONNECT_TIMEOUT)
+        limits = calls[0]["limits"]
+        self.assertIsInstance(limits, httpx.Limits)
+        self.assertEqual(
+            limits.max_connections, ai_commands.OLLAMA_POOL_SIZE
+        )
+        self.assertGreaterEqual(limits.max_keepalive_connections, 1)
+
+    def test_check_ollama_uses_shared_client(self):
+        calls = []
+
+        class FakeOllama:
+            def Client(self, **kwargs):  # noqa: N802 - имитация ollama.Client
+                calls.append(kwargs)
+
+                class Client:
+                    def list(self):
+                        return SimpleNamespace(
+                            models=[
+                                SimpleNamespace(model=ai_commands.OLLAMA_MODEL)
+                            ]
+                        )
+
+                return Client()
+
+        with patch.object(ai_commands, "ollama", FakeOllama()):
+            first = ai_commands.check_ollama()
+            second = ai_commands.check_ollama()
+
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["ok"])
+        self.assertEqual(len(calls), 1)
 
 
 class MatchingImprovementTests(CatalogTestCase):

@@ -1,0 +1,56 @@
+# Инфраструктура для локального запуска и нескольких экземпляров приложения.
+#
+#   docker compose up -d redis ollama
+#   docker compose exec ollama ollama pull qwen2.5:1.5b
+#
+# Приложение запускается на хосте как обычно (python bot.py / api_server.py)
+# и подключается к Redis и Ollama через 127.0.0.1 (значения по умолчанию в .env).
+name: lira-beauty
+
+services:
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1"
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    # Для GPU раскомментируйте подходящий блок и установите NVIDIA Container Toolkit:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  redis-data:
+  ollama-models:

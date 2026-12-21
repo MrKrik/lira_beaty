@@ -11,8 +11,10 @@ from lira_beaty.admin import create_admin_app
 
 try:
     from tests._pg import TestDatabase, run
+    from tests._state import use_memory_state
 except ImportError:  # discover -s tests
     from _pg import TestDatabase, run
+    from _state import use_memory_state
 
 admin_auth = importlib.import_module("lira_beaty.admin.auth")
 admin_health = importlib.import_module("lira_beaty.admin.health")
@@ -34,6 +36,9 @@ class AdminRoutesTests(unittest.TestCase):
 
 
 class AdminStandaloneFlowTests(unittest.TestCase):
+    def setUp(self):
+        use_memory_state(self)
+
     def test_login_and_session_on_standalone_app(self):
         app = create_admin_app()
 
@@ -68,8 +73,71 @@ class AdminStandaloneFlowTests(unittest.TestCase):
 
             asyncio.run(flow())
 
+    def test_login_is_blocked_after_too_many_failures(self):
+        app = create_admin_app()
+
+        with patch.object(admin_auth, "ADMIN_PASSWORD", "test-pass"):
+
+            async def flow():
+                client = TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    for _ in range(admin_auth.MAX_FAILS):
+                        response = await client.post(
+                            "/admin/api/login", json={"password": "wrong"}
+                        )
+                        self.assertEqual(response.status, 401)
+
+                    response = await client.post(
+                        "/admin/api/login", json={"password": "wrong"}
+                    )
+                    self.assertEqual(response.status, 429)
+
+                    # Даже верный пароль не обходит блокировку по IP.
+                    response = await client.post(
+                        "/admin/api/login", json={"password": "test-pass"}
+                    )
+                    self.assertEqual(response.status, 429)
+                finally:
+                    await client.close()
+
+            asyncio.run(flow())
+
+    def test_successful_login_clears_failures(self):
+        app = create_admin_app()
+
+        with patch.object(admin_auth, "ADMIN_PASSWORD", "test-pass"):
+
+            async def flow():
+                client = TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    for _ in range(admin_auth.MAX_FAILS - 1):
+                        response = await client.post(
+                            "/admin/api/login", json={"password": "wrong"}
+                        )
+                        self.assertEqual(response.status, 401)
+
+                    response = await client.post(
+                        "/admin/api/login", json={"password": "test-pass"}
+                    )
+                    self.assertEqual(response.status, 200)
+
+                    # Счётчик неудач сброшен, блокировки больше нет.
+                    response = await client.post(
+                        "/admin/api/login", json={"password": "wrong"}
+                    )
+                    self.assertEqual(response.status, 401)
+                finally:
+                    await client.close()
+
+            asyncio.run(flow())
+
 
 class AdminWithoutBotTests(unittest.TestCase):
+    def setUp(self):
+        use_memory_state(self)
+
     def test_invoice_check_returns_503_without_bot(self):
         request = SimpleNamespace(app={"bot": None})
         response = run(admin_health.invoice_check(request))
