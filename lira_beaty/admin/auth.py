@@ -6,15 +6,17 @@ import time
 
 from aiohttp import web
 
-from ..infrastructure import state
+from ..infrastructure import metrics, state
 from ..infrastructure.config import (
     ADMIN_PASSWORD,
     ADMIN_SECRET,
     ADMIN_SESSION_TTL,
     API_BASE_URL,
 )
+from ..infrastructure.logging_setup import bind_user_id, get_logger
 from ..infrastructure.state import StateUnavailable
 
+logger = get_logger(__name__)
 COOKIE_NAME = "lira_admin"
 MAX_FAILS = 10
 FAIL_WINDOW = 600
@@ -76,6 +78,8 @@ async def admin_auth_middleware(request, handler):
         return web.json_response(
             {"error": "Требуется вход в админ-панель"}, status=401
         )
+    # Админ-панель использует один общий пароль: в логах это пользователь "admin".
+    bind_user_id("admin")
     return await handler(request)
 
 
@@ -89,8 +93,19 @@ async def login(request: web.Request) -> web.Response:
     try:
         blocked = await _is_blocked(ip)
     except StateUnavailable as exc:
+        metrics.observe_admin_login("unavailable")
+        logger.error(
+            "admin_login_state_unavailable", client_ip=ip, error=str(exc)
+        )
         return _state_unavailable(exc)
     if blocked:
+        metrics.observe_admin_login("blocked")
+        logger.warning(
+            "admin_login_blocked",
+            client_ip=ip,
+            max_fails=MAX_FAILS,
+            window_seconds=FAIL_WINDOW,
+        )
         return web.json_response(
             {"error": "Слишком много неудачных попыток. Повторите через 10 минут."},
             status=429,
@@ -106,13 +121,26 @@ async def login(request: web.Request) -> web.Response:
         try:
             await state.get_state_store().record_login_failure(ip, FAIL_WINDOW)
         except StateUnavailable as exc:
+            metrics.observe_admin_login("unavailable")
+            logger.error(
+                "admin_login_state_unavailable", client_ip=ip, error=str(exc)
+            )
             return _state_unavailable(exc)
+        metrics.observe_admin_login("failed")
+        logger.warning("admin_login_failed", client_ip=ip)
         return web.json_response({"error": "Неверный пароль"}, status=401)
 
     try:
         await state.get_state_store().clear_login_failures(ip)
     except StateUnavailable as exc:
+        metrics.observe_admin_login("unavailable")
+        logger.error(
+            "admin_login_state_unavailable", client_ip=ip, error=str(exc)
+        )
         return _state_unavailable(exc)
+    metrics.observe_admin_login("success")
+    bind_user_id("admin")
+    logger.info("admin_login_succeeded", client_ip=ip)
     response = web.json_response({"ok": True})
     response.set_cookie(
         COOKIE_NAME,
@@ -126,7 +154,8 @@ async def login(request: web.Request) -> web.Response:
     return response
 
 
-async def logout(_: web.Request) -> web.Response:
+async def logout(request: web.Request) -> web.Response:
+    logger.info("admin_logout", client_ip=request.remote or "?")
     response = web.json_response({"ok": True})
     response.del_cookie(COOKIE_NAME, path="/")
     return response

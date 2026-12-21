@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from .errors import err
 from ...infrastructure.auth import verify_init_data
 from ...infrastructure import database
+from ...infrastructure.logging_setup import bind_user_id
 from ...infrastructure.models import (
     Booking,
     ProductOrder,
@@ -22,6 +23,7 @@ async def api_profile(req):
     user = verify_init_data(req.query.get("initData", ""))
     if not user:
         return err("Откройте приложение из Telegram", 401)
+    bind_user_id(user.get("id"))
     # Автоматически создаём карточку клиента при первом открытии профиля,
     # а при следующих входах обновляем актуальные данные Telegram.
     now = time.time()

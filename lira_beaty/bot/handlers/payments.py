@@ -10,8 +10,10 @@ from sqlalchemy import func, select, update
 from ...domain.booking import busy_intervals, payment_allowed
 from ...infrastructure import database
 from ...infrastructure.config import ADMINS, HOLD_SECONDS, SYMBOL
+from ...infrastructure.logging_setup import get_logger
 from ...infrastructure.models import Booking, Promo, Service
 
+logger = get_logger(__name__)
 router = Router()
 
 
@@ -104,15 +106,25 @@ async def paid(m: Message, bot: Bot):
                 )
 
     if expired:
+        logger.warning("booking_payment_expired", booking_id=bid)
         await m.answer("Время бронирования истекло. Оформите запись заново.")
         return
     if collision or booking is None:
+        logger.warning("booking_payment_collision", booking_id=bid)
         await m.answer(
             "Оплата получена, но это время уже занято другой записью. "
             "Свяжитесь с администратором для возврата."
         )
         return
 
+    logger.info(
+        "booking_paid",
+        booking_id=bid,
+        service_id=booking.service_id,
+        price=booking.price,
+        day=booking.day,
+        time=booking.time,
+    )
     await m.answer(
         f"✅ Вы записаны!\n\n{service_name}\n📅 {booking.day} в {booking.time}\n"
         f"💳 Оплачено: {booking.price} {SYMBOL}"

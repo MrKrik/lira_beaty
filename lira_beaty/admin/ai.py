@@ -19,7 +19,10 @@ from ..integrations.ai_commands import (
     with_candidate,
 )
 from ..infrastructure.config import OLLAMA_MODEL
+from ..infrastructure.logging_setup import get_logger
 from ..infrastructure.state import StateUnavailable
+
+logger = get_logger(__name__)
 
 
 def _err(message: str, status: int = 400) -> web.Response:
@@ -53,8 +56,10 @@ async def ai_parse(request: web.Request) -> web.Response:
             parse_command, text, system_prompt=system_prompt
         )
     except AiError as exc:
+        logger.warning("ai_parse_failed", error=str(exc), text_length=len(text))
         return web.json_response({"error": str(exc)}, status=503)
     except Exception as exc:
+        logger.exception("ai_parse_failed", error=str(exc), text_length=len(text))
         return web.json_response(
             {"error": f"Не удалось разобрать команду: {exc}"}, status=500
         )
@@ -63,7 +68,17 @@ async def ai_parse(request: web.Request) -> web.Response:
     try:
         pending_id = await create_pending(parsed, source="web", text=text)
     except StateUnavailable as exc:
+        logger.error("ai_pending_save_failed", error=str(exc))
         return _err(str(exc), 503)
+    logger.info(
+        "ai_parse_succeeded",
+        action=parsed["action"],
+        item_type=parsed["item_type"],
+        pending_id=pending_id,
+        model=OLLAMA_MODEL,
+        can_apply=analysis["can_apply"],
+        confidence=analysis["confidence"],
+    )
     return web.json_response(
         {
             "id": pending_id,
@@ -112,6 +127,9 @@ async def ai_confirm(request: web.Request) -> web.Response:
     try:
         result = await apply_command(parsed)
     except Exception as exc:
+        logger.exception(
+            "ai_confirm_apply_failed", pending_id=pending_id, error=str(exc)
+        )
         return web.json_response(
             {"ok": False, "message": f"Не удалось применить команду: {exc}"}, status=500
         )
@@ -133,4 +151,5 @@ async def ai_cancel(request: web.Request) -> web.Response:
         return _err(str(exc), 503)
     if not removed:
         return _err("Заявка не найдена или истекла", 404)
+    logger.info("ai_pending_cancelled", pending_id=pending_id, source="web")
     return web.json_response({"ok": True, "message": "Действие отменено."})

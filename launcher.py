@@ -184,6 +184,17 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         "Состояние (Redis)", "Число от 0.1 до 60.", default="2",
     ),
     SettingField(
+        "LOG_LEVEL", "Уровень логов (LOG_LEVEL)",
+        "Логирование и мониторинг",
+        "DEBUG, INFO, WARNING, ERROR или CRITICAL.", default="INFO",
+    ),
+    SettingField(
+        "LOG_FORMAT", "Формат логов (LOG_FORMAT)",
+        "Логирование и мониторинг",
+        "json — машиночитаемые строки (по умолчанию), console — для разработки.",
+        default="json",
+    ),
+    SettingField(
         "DATABASE_URL", "Подключение к БД (DATABASE_URL)", "База данных",
         "PostgreSQL: postgresql+asyncpg://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@ХОСТ:ПОРТ/ИМЯ_БАЗЫ",
         secret=True,
@@ -563,6 +574,18 @@ def validate_settings(values: dict[str, str]) -> dict[str, str]:
     integer("AI_PENDING_TTL", 1, 86400)
     validate_redis_url(result, errors)
     number("REDIS_TIMEOUT", 0.1, 60)
+    log_level = result["LOG_LEVEL"].upper()
+    if log_level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        result["LOG_LEVEL"] = log_level
+    else:
+        errors.append(
+            "LOG_LEVEL: допустимо DEBUG, INFO, WARNING, ERROR или CRITICAL"
+        )
+    log_format = result["LOG_FORMAT"].lower()
+    if log_format in ("json", "console"):
+        result["LOG_FORMAT"] = log_format
+    else:
+        errors.append("LOG_FORMAT: допустимо json или console")
     validate_database_url(result, errors)
 
     if errors:

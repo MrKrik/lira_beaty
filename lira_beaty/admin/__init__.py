@@ -14,6 +14,10 @@ from .health import health, invoice_check
 from .orders import cancel_order, order_detail, orders, overview
 from .pages import admin_page
 from .products import product_create, product_update, products_list
+from ..web.routes.observability import (
+    observability_middleware,
+    setup_observability_routes,
+)
 
 
 def setup_admin_routes(app: web.Application) -> None:
@@ -49,7 +53,10 @@ def create_admin_app(bot=None) -> web.Application:
     bot нужен только для проверок Telegram и тестового счёта; без него панель
     работает, а эти действия возвращают понятную ошибку.
     """
-    app = web.Application(middlewares=[admin_auth_middleware])
+    app = web.Application(
+        middlewares=[observability_middleware, admin_auth_middleware]
+    )
     app["bot"] = bot
     setup_admin_routes(app)
+    setup_observability_routes(app)
     return app

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import threading
 import time
@@ -21,8 +20,9 @@ from redis import asyncio as redis_async
 from redis.exceptions import RedisError
 
 from .config import REDIS_TIMEOUT, REDIS_URL
+from .logging_setup import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _PREFIX = os.getenv("REDIS_KEY_PREFIX", "lira_beauty").strip() or "lira_beauty"
 _KEY_PREFIX = f"{_PREFIX}:"
@@ -296,8 +296,11 @@ def get_state_store() -> StateStore:
                     _store = RedisState(REDIS_URL, timeout=REDIS_TIMEOUT)
                 else:
                     logger.warning(
-                        "REDIS_URL не задан: временное состояние хранится в памяти "
-                        "процесса и не разделяется между экземплярами"
+                        "redis_url_missing",
+                        detail=(
+                            "REDIS_URL не задан: временное состояние хранится в "
+                            "памяти процесса и не разделяется между экземплярами"
+                        ),
                     )
                     _store = MemoryState()
     return _store

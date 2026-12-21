@@ -27,9 +27,11 @@ from ...integrations.ai_commands import (
     with_candidate,
 )
 from ...infrastructure.config import ADMINS
+from ...infrastructure.logging_setup import get_logger
 from ...infrastructure.state import StateUnavailable
 from .filters import admin_only
 
+logger = get_logger(__name__)
 router = Router()
 
 
@@ -116,10 +118,22 @@ async def ai_text(m: Message):
             parse_command, text, system_prompt=system_prompt
         )
     except AiError as exc:
+        logger.warning(
+            "ai_parse_failed",
+            source="telegram",
+            error=str(exc),
+            text_length=len(text),
+        )
         return await m.answer(
             f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
         )
     except Exception as exc:
+        logger.exception(
+            "ai_parse_failed",
+            source="telegram",
+            error=str(exc),
+            text_length=len(text),
+        )
         return await m.answer(
             f"⚠️ Не удалось разобрать команду: {html.escape(str(exc))}",
             parse_mode="HTML",
@@ -130,9 +144,19 @@ async def ai_text(m: Message):
             parsed, source="telegram", user_id=m.from_user.id, text=text
         )
     except StateUnavailable as exc:
+        logger.error(
+            "ai_pending_save_failed", source="telegram", error=str(exc)
+        )
         return await m.answer(
             f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
         )
+    logger.info(
+        "ai_parse_succeeded",
+        source="telegram",
+        pending_id=pending_id,
+        action=parsed.get("action"),
+        item_type=parsed.get("item_type"),
+    )
     label = ACTION_LABELS.get(parsed["action"], parsed["action"])
     type_label = TYPE_LABELS.get(parsed["item_type"], parsed["item_type"])
     category = parsed.get("category") or "другое"
@@ -230,12 +254,23 @@ async def ai_decision(cq: CallbackQuery):
         try:
             removed = await cancel_pending(pending_id)
         except StateUnavailable as exc:
+            logger.warning(
+                "ai_decision_state_unavailable",
+                decision=decision,
+                pending_id=pending_id,
+                error=str(exc),
+            )
             return await cq.answer(str(exc), show_alert=True)
         if not removed:
             return await cq.answer(
                 "Заявка не найдена или истекла. Отправьте команду заново.",
                 show_alert=True,
             )
+        logger.info(
+            "ai_pending_cancelled",
+            source="telegram",
+            pending_id=pending_id,
+        )
         if cq.message:
             await cq.message.edit_text(
                 f"❌ Действие отменено.\n{parsed_block}",
@@ -260,6 +295,12 @@ async def ai_decision(cq: CallbackQuery):
     try:
         result = await apply_command(parsed)
     except Exception as exc:
+        logger.exception(
+            "ai_confirm_apply_failed",
+            pending_id=pending_id,
+            decision=decision,
+            error=str(exc),
+        )
         if cq.message:
             await cq.message.edit_text(
                 f"⚠️ Не удалось применить команду: {html.escape(str(exc))}\n\n{parsed_block}",
@@ -267,6 +308,13 @@ async def ai_decision(cq: CallbackQuery):
                 parse_mode="HTML",
             )
         return await cq.answer("Ошибка применения", show_alert=True)
+    logger.info(
+        "ai_decision_applied",
+        pending_id=pending_id,
+        decision=decision,
+        ok=bool(result.get("ok")),
+        action=result.get("action"),
+    )
     prefix = "✅" if result["ok"] else "⚠️"
     if cq.message:
         await cq.message.edit_text(

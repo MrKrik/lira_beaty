@@ -7,7 +7,6 @@
 
 import argparse
 import asyncio
-import logging
 
 from aiogram import Bot
 from aiohttp import web
@@ -16,7 +15,10 @@ from lira_beaty.admin import create_admin_app
 from lira_beaty.integrations.ai_commands import close_ollama
 from lira_beaty.infrastructure.config import ADMIN_PASSWORD, ADMIN_PORT, TOKEN
 from lira_beaty.infrastructure.database import close_db, init_db
+from lira_beaty.infrastructure.logging_setup import get_logger, setup_logging
 from lira_beaty.infrastructure.state import close_state
+
+logger = get_logger(__name__)
 
 
 async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
@@ -28,10 +30,8 @@ async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
     if not ADMIN_PASSWORD:
-        logging.warning(
-            "ADMIN_PASSWORD не задан — админ-панель будет отвечать 503"
-        )
-    logging.info("Админ-панель: http://%s:%s/admin", host, port)
+        logger.warning("admin_password_missing")
+    logger.info("admin_server_started", host=host, port=port)
     try:
         await asyncio.Event().wait()
     finally:
@@ -52,7 +52,7 @@ def run() -> None:
         "--port", type=int, default=None, help="порт (по умолчанию ADMIN_PORT)"
     )
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+    setup_logging()
     asyncio.run(main(args.host, args.port))
 
 

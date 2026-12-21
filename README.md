@@ -67,6 +67,7 @@ python scripts/import_sqlite.py --replace
 - `ADMIN_SECRET` — секрет подписи cookie панели (по умолчанию `BOT_TOKEN`), `ADMIN_SESSION_TTL` — срок сессии в секундах, `ADMIN_PORT` — порт отдельного запуска админ-панели (по умолчанию `PORT + 1`).
 - `OLLAMA_MODEL` — модель для AI-ассистента (по умолчанию `qwen2.5:1.5b`), `OLLAMA_HOST` — адрес Ollama (пусто = `http://localhost:11434`), `OLLAMA_TIMEOUT` — таймаут запроса в секундах, `OLLAMA_CONNECT_TIMEOUT` — таймаут установки соединения, `OLLAMA_POOL_SIZE` — размер пула HTTP-соединений к Ollama, `AI_PENDING_TTL` — сколько секунд ждать подтверждения команды.
 - `REDIS_URL` — строка подключения Redis (`redis://127.0.0.1:6379/0`); пусто = временное состояние в памяти процесса, `REDIS_TIMEOUT` — таймаут подключения и операций Redis в секундах.
+- `LOG_LEVEL` — уровень логирования (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`), по умолчанию `INFO`; `LOG_FORMAT` — `json` (по умолчанию, машиночитаемые строки) или `console` (читаемый вывод для разработки).
 - `DATABASE_URL` — обязательная строка подключения PostgreSQL (`postgresql+asyncpg://...`).
 - `TEST_DATABASE_URL` — необязательная отдельная база для тестов.
 - `SALON_NAME`, `CURRENCY`, `CURRENCY_SYMBOL`, `DAYS_AHEAD`, `OPEN_HOUR`, `CLOSE_HOUR`, `HOLD_SECONDS`, `ADMIN_IDS` — остальные настройки.
@@ -162,6 +163,45 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
 ## Проверка
 Откройте `API_BASE_URL/api/services`. Должен вернуться JSON с полями `services` и `categories`. Категории также доступны через `GET /api/categories`, а фильтрация — через `?category=...` у `/api/services` и `/api/products`.
 
+## Логирование и мониторинг
+
+**Структурированные логи.** Все точки входа (`bot.py`, `api_server.py`, `admin_server.py`, `bot_only.py`) настраивают `structlog`: каждая запись приложения и сторонних библиотек (aiohttp, aiogram, SQLAlchemy) пишется в `stderr` одной JSON-строкой с полями `timestamp`, `level`, `logger`, `event` и дополнительными полями. Контекст запроса попадает в каждую запись автоматически:
+
+- `request_id` — берётся из заголовка `X-Request-ID` (если он безопасный), иначе генерируется `req-…`; возвращается в ответе в заголовке `X-Request-ID`. Для Telegram-обновлений — `tg-<update_id>`.
+- `user_id` — для HTTP-запросов Mini App привязывается после проверки подписи `initData` (в GET-запросах — middleware, в POST — обработчиком), для админ-панели — `"admin"` после входа, для Telegram — автор обновления.
+
+Каждый HTTP-запрос завершается access-логом `http_request` (`method`, `route` — шаблон маршрута, `path`, `status`, `duration_ms`, `client_ip`, `request_id`, `user_id`); необработанные исключения логируются событием `http_request_failed` с трассировкой. AI-ассистент пишет события `ai_command_parsed` / `ai_command_parse_failed` / `ai_command_applied`, админ-панель — `admin_login_succeeded` / `admin_login_failed` / `admin_login_blocked`, бот — `telegram_update_handled` / `telegram_update_failed` и события записей/оплат. Формат переключается `LOG_FORMAT=console` для локальной отладки, уровень — `LOG_LEVEL`.
+
+**Health-check `GET /health`** (без авторизации, есть и в Mini App API, и в отдельном админ-сервере) параллельно проверяет PostgreSQL (`select 1`), Redis (`PING`; при пустом `REDIS_URL` — резервный режим в памяти) и Ollama (список моделей и наличие `OLLAMA_MODEL`) и возвращает JSON:
+
+```json
+{
+  "status": "ok",
+  "ok": true,
+  "service": "lira-beauty",
+  "checked_at": "2026-01-01T12:00:00Z",
+  "checks": {
+    "database": {"ok": true, "status": "ok", "detail": "...", "latency_ms": 1.2},
+    "redis": {"ok": true, "status": "ok", "detail": "...", "latency_ms": 0.8},
+    "ollama": {"ok": true, "status": "ok", "detail": "...", "latency_ms": 25.4}
+  }
+}
+```
+
+- `ok` → HTTP 200: все зависимости доступны.
+- `degraded` → HTTP 200: приложение работает, но Redis в режиме памяти или недоступна Ollama (AI-ассистент временно не работает).
+- `unhealthy` → HTTP 503: недоступна обязательная зависимость — PostgreSQL или настроенный Redis.
+
+**Метрики `GET /metrics`** отдают формат Prometheus (`text/plain; version=0.0.4`). Перед отдачей обновляются gauges доступности зависимостей (`lira_dependency_up{dependency=...}`, `lira_health_status`, `lira_dependency_check_duration_seconds`). Прикладные метрики:
+
+- `lira_http_requests_total{method,route,status}` и `lira_http_request_duration_seconds{method,route}` — HTTP-запросы по шаблону маршрута;
+- `lira_http_requests_in_progress{method}` — запросы в обработке;
+- `lira_ai_parse_total{result}`, `lira_ai_parse_duration_seconds`, `lira_ai_apply_total{action,ok}` — AI-ассистент;
+- `lira_admin_login_total{result}` — попытки входа в админ-панель;
+- стандартные `python_*` / `process_*` метрики процесса.
+
+Примеры: `curl http://localhost:8080/health`, `curl http://localhost:8080/metrics`. В отдельном сервере админ-панели (`admin_server.py`, по умолчанию `:8081`) оба эндпоинта тоже доступны. `/health` и `/metrics` не требуют входа в админ-панель.
+
 ## Админ-панель
 
 1. Задайте `ADMIN_PASSWORD` в `.env` и перезапустите `bot.py`.
@@ -204,13 +244,16 @@ API панели для этих разделов: `GET/POST /admin/api/products
 lira_beaty/
   bot/               — Telegram-бот
     handlers/        — команды, оплата и AI-ассистент
+    middlewares.py   — контекст request_id/user_id для обновлений Telegram
   web/               — HTTP API и Mini App
     app.py           — сборка aiohttp-приложения
-    routes/          — маршруты Mini App
+    routes/          — маршруты Mini App и observability.py (/health, /metrics, middleware)
     static/          — интерфейс Mini App
   admin/             — веб-администраторская панель
   domain/            — доменная логика бронирований
-  infrastructure/    — конфигурация, PostgreSQL (SQLAlchemy 2.0 + asyncpg), Redis-состояние (state.py), модели и авторизация Telegram
+  infrastructure/    — конфигурация, PostgreSQL (SQLAlchemy 2.0 + asyncpg), Redis-состояние (state.py),
+                       структурированные логи (logging_setup.py), метрики Prometheus (metrics.py),
+                       проверки зависимостей (healthchecks.py), модели и авторизация Telegram
   integrations/      — AI-команды и общий пул соединений Ollama
   main.py            — сборка и запуск API + бота
 
@@ -221,7 +264,7 @@ tests/
   bot/               — тесты Telegram-обработчиков
   web/               — тесты HTTP-действий
   domain/            — тесты доменной логики
-  infrastructure/    — тесты миграций и базы данных
+  infrastructure/    — тесты миграций, базы данных и структурированного логирования
   integrations/      — тесты AI-команд
 
 bot.py               — совместимая точка входа (запускает lira_beaty/main.py)

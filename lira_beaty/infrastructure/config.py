@@ -76,3 +76,7 @@ AI_PENDING_TTL = int(os.getenv("AI_PENDING_TTL", "600"))
 # Пусто — состояние хранится в памяти процесса (не для нескольких экземпляров).
 REDIS_URL = os.getenv("REDIS_URL", "").strip()
 REDIS_TIMEOUT = float(os.getenv("REDIS_TIMEOUT", "2"))
+
+# Структурированное логирование: JSON по умолчанию, console — для разработки.
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
+LOG_FORMAT = os.getenv("LOG_FORMAT", "json").strip().lower() or "json"

@@ -21,7 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.pool import NullPool
 
-from ..infrastructure import database, state
+from ..infrastructure import database, metrics, state
 from ..infrastructure.config import (
     AI_PENDING_TTL,
     OLLAMA_CONNECT_TIMEOUT,
@@ -31,7 +31,10 @@ from ..infrastructure.config import (
     OLLAMA_TIMEOUT,
     SYMBOL,
 )
+from ..infrastructure.logging_setup import get_logger
 from ..infrastructure.models import Product, Service
+
+logger = get_logger(__name__)
 
 try:
     import ollama
@@ -364,6 +367,34 @@ def _validate_profile(raw: str) -> dict:
         ) from first_exc
 
 
+def _record_ai_parse(
+    ok: bool,
+    started: float,
+    *,
+    model_name: str | None = None,
+    parsed: dict | None = None,
+    error: Exception | None = None,
+) -> float:
+    duration = time.perf_counter() - started
+    metrics.observe_ai_parse(ok, duration)
+    if ok and parsed is not None:
+        logger.info(
+            "ai_command_parsed",
+            model=model_name or OLLAMA_MODEL,
+            action=parsed.get("action"),
+            item_type=parsed.get("item_type"),
+            duration_ms=round(duration * 1000, 2),
+        )
+    else:
+        logger.warning(
+            "ai_command_parse_failed",
+            model=model_name or OLLAMA_MODEL,
+            error=str(error) if error else "неизвестная ошибка",
+            duration_ms=round(duration * 1000, 2),
+        )
+    return duration
+
+
 def parse_command(
     text: str, model: str | None = None, system_prompt: str | None = None
 ) -> dict:
@@ -384,10 +415,12 @@ def parse_command(
 
     if system_prompt is None:
         system_prompt = _build_prompt_sync(text)
+    model_name = model or OLLAMA_MODEL
+    started = time.perf_counter()
     try:
         client = _get_ollama_client()
         response = client.chat(
-            model=model or OLLAMA_MODEL,
+            model=model_name,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": text},
@@ -395,12 +428,20 @@ def parse_command(
             format=ListingProfile.model_json_schema(),
             options={"temperature": 0},
         )
-    except AiUnavailable:
+        parsed = _validate_profile(response.message.content)
+    except AiUnavailable as exc:
+        _record_ai_parse(False, started, model_name=model_name, error=exc)
+        raise
+    except AiParseError as exc:
+        _record_ai_parse(False, started, model_name=model_name, error=exc)
         raise
     except Exception as exc:
-        raise _wrap_ollama_error(exc) from exc
+        wrapped = _wrap_ollama_error(exc)
+        _record_ai_parse(False, started, model_name=model_name, error=wrapped)
+        raise wrapped from exc
 
-    return _validate_profile(response.message.content)
+    _record_ai_parse(True, started, model_name=model_name, parsed=parsed)
+    return parsed
 
 
 def _build_prompt_sync(text: str) -> str:
@@ -820,6 +861,29 @@ def _ambiguous(action: str, matches: list) -> dict:
 
 
 async def apply_command(parsed: dict, *, session=None) -> dict:
+    """Применяет подтверждённую команду, записывая метрику и лог результата."""
+    started = time.perf_counter()
+    try:
+        result = await _apply_command_impl(parsed, session=session)
+    except Exception as exc:
+        metrics.observe_ai_apply("unknown", False)
+        logger.exception("ai_command_apply_failed", error=str(exc))
+        raise
+    ok = bool(result.get("ok"))
+    action = result.get("action") or "unknown"
+    metrics.observe_ai_apply(action, ok)
+    logger.info(
+        "ai_command_applied",
+        action=action,
+        item_type=result.get("item_type"),
+        ok=ok,
+        item_id=result.get("item_id"),
+        duration_ms=round((time.perf_counter() - started) * 1000, 2),
+    )
+    return result
+
+
+async def _apply_command_impl(parsed: dict, *, session=None) -> dict:
     """Применяет подтверждённую команду к каталогу товаров и услуг."""
     if not isinstance(parsed, dict):
         return _result(False, "unknown", "Некорректные данные команды")

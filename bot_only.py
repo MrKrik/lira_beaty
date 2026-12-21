@@ -5,7 +5,6 @@
 """
 
 import asyncio
-import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import MenuButtonWebApp, WebAppInfo
@@ -14,8 +13,11 @@ from lira_beaty.bot.handlers import setup_routers
 from lira_beaty.integrations.ai_commands import close_ollama
 from lira_beaty.infrastructure.config import TOKEN, WEBAPP_URL
 from lira_beaty.infrastructure.database import close_db, init_db
+from lira_beaty.infrastructure.logging_setup import get_logger, setup_logging
 from lira_beaty.infrastructure.state import close_state
 from lira_beaty.main import setup_commands
+
+logger = get_logger(__name__)
 
 
 async def main() -> None:
@@ -31,9 +33,9 @@ async def main() -> None:
                 )
             )
         except Exception as exc:
-            logging.warning("Не удалось установить кнопку меню: %s", exc)
+            logger.warning("menu_button_failed", error=str(exc))
         await setup_commands(bot)
-        logging.info("Telegram-бот запущен (polling)")
+        logger.info("telegram_bot_started")
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
@@ -43,7 +45,7 @@ async def main() -> None:
 
 
 def run() -> None:
-    logging.basicConfig(level=logging.INFO)
+    setup_logging()
     asyncio.run(main())
 
 

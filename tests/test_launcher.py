@@ -232,6 +232,8 @@ class LauncherSettingsTests(unittest.TestCase):
                 ({"REDIS_URL": "http://localhost:6379/0"}, "REDIS_URL"),
                 ({"REDIS_URL": "redis://localhost:abc/0"}, "REDIS_URL"),
                 ({"REDIS_TIMEOUT": "0"}, "REDIS_TIMEOUT"),
+                ({"LOG_LEVEL": "verbose"}, "LOG_LEVEL"),
+                ({"LOG_FORMAT": "xml"}, "LOG_FORMAT"),
                 ({"ADMIN_IDS": "1,abc"}, "ADMIN_IDS"),
                 ({"BOT_TOKEN": "   "}, "BOT_TOKEN"),
                 ({"SALON_NAME": "x\ny"}, "SALON_NAME"),

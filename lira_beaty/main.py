@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 from pathlib import Path
 
 from aiohttp import web
@@ -19,8 +18,11 @@ from .web.app import create_app
 from .integrations.ai_commands import close_ollama
 from .infrastructure.config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
 from .infrastructure.database import close_db, init_db
+from .infrastructure.logging_setup import get_logger, setup_logging
 from .infrastructure.state import close_state
 from .bot.handlers import setup_routers
+
+logger = get_logger(__name__)
 
 DEFAULT_COMMANDS = [
     BotCommand(command="start", description="Записаться онлайн"),
@@ -50,8 +52,8 @@ async def setup_commands(bot: Bot) -> None:
         except Exception as exc:
             # Админ ещё ни разу не открывал чат с ботом — команды появятся
             # после следующего запуска, когда чат уже существует.
-            logging.warning(
-                "Не удалось задать команды для админа %s: %s", admin_id, exc
+            logger.warning(
+                "admin_commands_failed", admin_id=admin_id, error=str(exc)
             )
 
 
@@ -82,6 +84,7 @@ async def main() -> None:
         menu_button=MenuButtonWebApp(text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL))
     )
     await setup_commands(bot)
+    logger.info("app_started", port=PORT, webapp_url=WEBAPP_URL)
     try:
         await dp.start_polling(bot)
     finally:
@@ -93,7 +96,7 @@ async def main() -> None:
 
 
 def run() -> None:
-    logging.basicConfig(level=logging.INFO)
+    setup_logging()
     asyncio.run(main())
 
 

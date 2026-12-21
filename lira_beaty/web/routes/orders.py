@@ -9,7 +9,10 @@ from sqlalchemy import select
 from .errors import err
 from ...infrastructure.auth import verify_init_data
 from ...infrastructure import database
+from ...infrastructure.logging_setup import bind_user_id, get_logger
 from ...infrastructure.models import Product, ProductOrder, ProductOrderItem
+
+logger = get_logger(__name__)
 
 
 async def api_test_purchase(req):
@@ -23,6 +26,7 @@ async def api_test_purchase(req):
     user = verify_init_data(body.get("initData", ""))
     if not user:
         return err("Откройте приложение из Telegram", 401)
+    bind_user_id(user.get("id"))
 
     items = body.get("items")
     if not isinstance(items, list) or not items or len(items) > 20:
@@ -84,6 +88,13 @@ async def api_test_purchase(req):
             ]
         )
 
+    logger.info(
+        "product_order_created",
+        order_id=order_id,
+        status="test",
+        total=total,
+        items_count=len(order_items),
+    )
     return web.json_response(
         {"order_id": order_id, "status": "test", "total": total}
     )

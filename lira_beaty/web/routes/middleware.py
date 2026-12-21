@@ -18,6 +18,7 @@ async def cors_middleware(request, handler):
             "*" if "*" in CORS_ALLOWED_ORIGINS else origin
         )
         response.headers["Vary"] = "Origin"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Request-ID"
+        response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
     return response

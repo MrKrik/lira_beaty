@@ -11,11 +11,14 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from lira_beaty.infrastructure.config import DATABASE_URL
+from lira_beaty.infrastructure.logging_setup import is_logging_configured
 from lira_beaty.infrastructure.models import Base
 
 config = context.config
 
-if config.config_file_name is not None:
+# Приложением уже настроен structlog (setup_logging): не даём alembic.ini
+# подменить корневой обработчик и уровень логирования на время миграций.
+if config.config_file_name is not None and not is_logging_configured():
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata

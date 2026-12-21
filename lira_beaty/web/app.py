@@ -13,6 +13,7 @@ from .routes.catalog import (
 )
 from .routes.checkout import api_book, api_promo, api_test_booking
 from .routes.middleware import cors_middleware
+from .routes.observability import observability_middleware, setup_observability_routes
 from .routes.orders import api_test_purchase
 from .routes.pages import index
 from .routes.profile import api_profile
@@ -22,7 +23,13 @@ from ..admin.auth import admin_auth_middleware
 
 def create_app(bot, static_dir: Path) -> web.Application:
     """Собирает aiohttp-приложение: middleware, статику и маршруты API."""
-    app = web.Application(middlewares=[cors_middleware, admin_auth_middleware])
+    app = web.Application(
+        middlewares=[
+            observability_middleware,
+            cors_middleware,
+            admin_auth_middleware,
+        ]
+    )
     app["bot"] = bot
 
     async def config_local(_):
@@ -50,4 +57,5 @@ def create_app(bot, static_dir: Path) -> web.Application:
         ]
     )
     setup_admin_routes(app)
+    setup_observability_routes(app)
     return app

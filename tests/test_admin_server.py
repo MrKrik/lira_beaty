@@ -30,6 +30,8 @@ class AdminRoutesTests(unittest.TestCase):
         }
         self.assertIn("/admin", paths)
         self.assertIn("/admin/api/overview", paths)
+        self.assertIn("/health", paths)
+        self.assertIn("/metrics", paths)
         self.assertNotIn("/api/services", paths)
         self.assertNotIn("/api/products", paths)
         self.assertNotIn("/api/book", paths)
