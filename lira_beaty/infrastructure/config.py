@@ -80,3 +80,11 @@ REDIS_TIMEOUT = float(os.getenv("REDIS_TIMEOUT", "2"))
 # Структурированное логирование: JSON по умолчанию, console — для разработки.
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
 LOG_FORMAT = os.getenv("LOG_FORMAT", "json").strip().lower() or "json"
+
+# Внутренний сервер мониторинга (Prometheus /metrics и детальный /health).
+# По умолчанию только loopback; METRICS_PORT=0 или пусто — сервер не запускается.
+METRICS_HOST = os.getenv("METRICS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+_METRICS_PORT_RAW = os.getenv("METRICS_PORT", "9090").strip()
+METRICS_PORT = int(_METRICS_PORT_RAW) if _METRICS_PORT_RAW else 0
+# Необязательный Bearer-токен для /metrics и /health служебного сервера.
+OBSERVABILITY_TOKEN = os.getenv("OBSERVABILITY_TOKEN", "").strip()

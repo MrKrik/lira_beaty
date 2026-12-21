@@ -16,6 +16,10 @@ except ImportError:  # discover -s tests
     from _pg import TestDatabase, run
     from _state import use_memory_state
 
+from lira_beaty.admin import create_admin_app
+from lira_beaty.infrastructure import healthchecks
+from lira_beaty.web.app import create_app
+
 admin_auth = importlib.import_module("lira_beaty.admin.auth")
 admin_health = importlib.import_module("lira_beaty.admin.health")
 
@@ -31,10 +35,52 @@ class AdminRoutesTests(unittest.TestCase):
         self.assertIn("/admin", paths)
         self.assertIn("/admin/api/overview", paths)
         self.assertIn("/health", paths)
-        self.assertIn("/metrics", paths)
+        self.assertNotIn("/metrics", paths)
         self.assertNotIn("/api/services", paths)
         self.assertNotIn("/api/products", paths)
         self.assertNotIn("/api/book", paths)
+
+    def test_admin_public_health_is_liveness_only_and_metrics_hidden(self):
+        app = create_admin_app()
+        db_check = AsyncMock(side_effect=AssertionError("check_database called"))
+        redis_check = AsyncMock(side_effect=AssertionError("check_redis called"))
+        ollama_check = AsyncMock(side_effect=AssertionError("check_ollama called"))
+        with (
+            patch.object(healthchecks, "check_database", db_check),
+            patch.object(healthchecks, "check_redis", redis_check),
+            patch.object(healthchecks, "check_ollama", ollama_check),
+            patch(
+                "lira_beaty.web.routes.observability.refresh_dependency_metrics",
+                AsyncMock(side_effect=AssertionError("refresh called")),
+            ),
+        ):
+
+            async def flow():
+                client = TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    health = await client.get("/health")
+                    health_body = await health.json()
+                    metrics = await client.get("/metrics")
+                    await metrics.text()
+                    return health.status, health_body, metrics.status
+                finally:
+                    await client.close()
+
+            status, body, metrics_status = asyncio.run(flow())
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "ok"})
+        self.assertEqual(metrics_status, 404)
+        for mock in (db_check, redis_check, ollama_check):
+            mock.assert_not_awaited()
+
+    def test_admin_server_does_not_start_shared_metrics_port_by_default(self):
+        import admin_server
+
+        args = admin_server.build_parser().parse_args([])
+        self.assertEqual(args.metrics_port, 0)
+        self.assertIsNone(admin_server.build_parser().parse_args([]).port)
 
 
 class AdminStandaloneFlowTests(unittest.TestCase):

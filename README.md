@@ -68,6 +68,7 @@ python scripts/import_sqlite.py --replace
 - `OLLAMA_MODEL` — модель для AI-ассистента (по умолчанию `qwen2.5:1.5b`), `OLLAMA_HOST` — адрес Ollama (пусто = `http://localhost:11434`), `OLLAMA_TIMEOUT` — таймаут запроса в секундах, `OLLAMA_CONNECT_TIMEOUT` — таймаут установки соединения, `OLLAMA_POOL_SIZE` — размер пула HTTP-соединений к Ollama, `AI_PENDING_TTL` — сколько секунд ждать подтверждения команды.
 - `REDIS_URL` — строка подключения Redis (`redis://127.0.0.1:6379/0`); пусто = временное состояние в памяти процесса, `REDIS_TIMEOUT` — таймаут подключения и операций Redis в секундах.
 - `LOG_LEVEL` — уровень логирования (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`), по умолчанию `INFO`; `LOG_FORMAT` — `json` (по умолчанию, машиночитаемые строки) или `console` (читаемый вывод для разработки).
+- `METRICS_HOST` — интерфейс внутреннего сервера мониторинга (по умолчанию `127.0.0.1`, только loopback); `METRICS_PORT` — его порт (по умолчанию `9090`; `0` или пусто отключает сервер). `OBSERVABILITY_TOKEN` — необязательный Bearer-токен для `/metrics` и `/health` служебного сервера (нужен, если порт слушается не только на loopback).
 - `DATABASE_URL` — обязательная строка подключения PostgreSQL (`postgresql+asyncpg://...`).
 - `TEST_DATABASE_URL` — необязательная отдельная база для тестов.
 - `SALON_NAME`, `CURRENCY`, `CURRENCY_SYMBOL`, `DAYS_AHEAD`, `OPEN_HOUR`, `CLOSE_HOUR`, `HOLD_SECONDS`, `ADMIN_IDS` — остальные настройки.
@@ -172,7 +173,13 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
 
 Каждый HTTP-запрос завершается access-логом `http_request` (`method`, `route` — шаблон маршрута, `path`, `status`, `duration_ms`, `client_ip`, `request_id`, `user_id`); необработанные исключения логируются событием `http_request_failed` с трассировкой. AI-ассистент пишет события `ai_command_parsed` / `ai_command_parse_failed` / `ai_command_applied`, админ-панель — `admin_login_succeeded` / `admin_login_failed` / `admin_login_blocked`, бот — `telegram_update_handled` / `telegram_update_failed` и события записей/оплат. Формат переключается `LOG_FORMAT=console` для локальной отладки, уровень — `LOG_LEVEL`.
 
-**Health-check `GET /health`** (без авторизации, есть и в Mini App API, и в отдельном админ-сервере) параллельно проверяет PostgreSQL (`select 1`), Redis (`PING`; при пустом `REDIS_URL` — резервный режим в памяти) и Ollama (список моделей и наличие `OLLAMA_MODEL`) и возвращает JSON:
+**Публичный health-check `GET /health`.** На публичных портах (`PORT` Mini App API и `ADMIN_PORT` отдельной админ-панели) доступен только лёгкий liveness-ответ `{"status": "ok"}` (HTTP 200) без обращений к PostgreSQL, Redis и Ollama. Маршрут `/metrics` на публичных портах не зарегистрирован и возвращает 404.
+
+**Внутренний сервер мониторинга** (`METRICS_HOST:METRICS_PORT`, по умолчанию `http://127.0.0.1:9090`) поднимается отдельным aiohttp-приложением в том же event loop, что и основной сервер: `bot.py` (`lira_beaty/main.py`) и `api_server.py` запускают его, когда `METRICS_PORT > 0`, и останавливают вместе с процессом. `admin_server.py` по умолчанию его не занимает, чтобы не конфликтовать с основным приложением; при необходимости порт можно включить флагом `python admin_server.py --metrics-port 9091`. `bot_only.py` своего HTTP-сервера не имеет и мониторинга не запускает. Не публикуйте `METRICS_PORT` через туннель или внешний reverse-proxy; если сервис всё же слушает не только loopback (`METRICS_HOST=0.0.0.0` для Docker-сети или PaaS), задайте `OBSERVABILITY_TOKEN`.
+
+Служебное приложение отдаёт:
+
+- **`GET /health`** — полную параллельную проверку зависимостей: PostgreSQL (`select 1`), Redis (`PING`; при пустом `REDIS_URL` — резервный режим в памяти) и Ollama (список моделей и наличие `OLLAMA_MODEL`). Ответ (HTTP 200 для `ok` и `degraded`, HTTP 503 для `unhealthy`):
 
 ```json
 {
@@ -188,19 +195,30 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
 }
 ```
 
-- `ok` → HTTP 200: все зависимости доступны.
-- `degraded` → HTTP 200: приложение работает, но Redis в режиме памяти или недоступна Ollama (AI-ассистент временно не работает).
-- `unhealthy` → HTTP 503: недоступна обязательная зависимость — PostgreSQL или настроенный Redis.
+  - `ok` → HTTP 200: все зависимости доступны.
+  - `degraded` → HTTP 200: приложение работает, но Redis в режиме памяти или недоступна Ollama (AI-ассистент временно не работает).
+  - `unhealthy` → HTTP 503: недоступна обязательная зависимость — PostgreSQL или настроенный Redis.
 
-**Метрики `GET /metrics`** отдают формат Prometheus (`text/plain; version=0.0.4`). Перед отдачей обновляются gauges доступности зависимостей (`lira_dependency_up{dependency=...}`, `lira_health_status`, `lira_dependency_check_duration_seconds`). Прикладные метрики:
+- **`GET /metrics`** — формат Prometheus (`text/plain; version=0.0.4`). Перед отдачей обновляются gauges доступности зависимостей (`lira_dependency_up{dependency=...}`, `lira_health_status`, `lira_dependency_check_duration_seconds`). Прикладные метрики:
 
-- `lira_http_requests_total{method,route,status}` и `lira_http_request_duration_seconds{method,route}` — HTTP-запросы по шаблону маршрута;
-- `lira_http_requests_in_progress{method}` — запросы в обработке;
-- `lira_ai_parse_total{result}`, `lira_ai_parse_duration_seconds`, `lira_ai_apply_total{action,ok}` — AI-ассистент;
-- `lira_admin_login_total{result}` — попытки входа в админ-панель;
-- стандартные `python_*` / `process_*` метрики процесса.
+  - `lira_http_requests_total{method,route,status}` и `lira_http_request_duration_seconds{method,route}` — HTTP-запросы по шаблону маршрута;
+  - `lira_http_requests_in_progress{method}` — запросы в обработке;
+  - `lira_ai_parse_total{result}`, `lira_ai_parse_duration_seconds`, `lira_ai_apply_total{action,ok}` — AI-ассистент;
+  - `lira_admin_login_total{result}` — попытки входа в админ-панель;
+  - стандартные `python_*` / `process_*` метрики процесса.
 
-Примеры: `curl http://localhost:8080/health`, `curl http://localhost:8080/metrics`. В отдельном сервере админ-панели (`admin_server.py`, по умолчанию `:8081`) оба эндпоинта тоже доступны. `/health` и `/metrics` не требуют входа в админ-панель.
+Если задан `OBSERVABILITY_TOKEN`, оба служебных маршрута требуют заголовок `Authorization: Bearer <токен>` (сравнение через `hmac.compare_digest`); без него или с неверным токеном возвращается 401. На публичных портах `:8080` и `:8081` эти маршруты недоступны, в том числе `/metrics` → 404.
+
+Примеры для локальной проверки и Prometheus:
+
+```bash
+curl http://127.0.0.1:9090/health
+curl http://127.0.0.1:9090/metrics
+# если задан OBSERVABILITY_TOKEN:
+curl -H "Authorization: Bearer $OBSERVABILITY_TOKEN" http://127.0.0.1:9090/metrics
+```
+
+Цель scrape для Prometheus по умолчанию: `http://127.0.0.1:9090/metrics` (при запуске Prometheus в контейнере на той же машине — `http://host.docker.internal:9090/metrics`; для доступа из другой машины или контейнера задайте `METRICS_HOST` и обязательно `OBSERVABILITY_TOKEN`).
 
 ## Админ-панель
 
@@ -247,7 +265,8 @@ lira_beaty/
     middlewares.py   — контекст request_id/user_id для обновлений Telegram
   web/               — HTTP API и Mini App
     app.py           — сборка aiohttp-приложения
-    routes/          — маршруты Mini App и observability.py (/health, /metrics, middleware)
+    routes/          — маршруты Mini App и observability.py (публичный /health-liveness,
+                       служебные /metrics и /health, middleware)
     static/          — интерфейс Mini App
   admin/             — веб-администраторская панель
   domain/            — доменная логика бронирований

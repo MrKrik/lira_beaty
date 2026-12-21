@@ -15,8 +15,20 @@ from aiogram.types import (
 )
 
 from .web.app import create_app
+from .web.routes.observability import (
+    start_observability_server,
+    stop_observability_server,
+)
 from .integrations.ai_commands import close_ollama
-from .infrastructure.config import ADMINS, API_BASE_URL, PORT, TOKEN, WEBAPP_URL
+from .infrastructure.config import (
+    ADMINS,
+    API_BASE_URL,
+    METRICS_HOST,
+    METRICS_PORT,
+    PORT,
+    TOKEN,
+    WEBAPP_URL,
+)
 from .infrastructure.database import close_db, init_db
 from .infrastructure.logging_setup import get_logger, setup_logging
 from .infrastructure.state import close_state
@@ -79,15 +91,24 @@ async def main() -> None:
     app = create_app(bot, static_dir)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", PORT).start()
-    await bot.set_chat_menu_button(
-        menu_button=MenuButtonWebApp(text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL))
-    )
-    await setup_commands(bot)
-    logger.info("app_started", port=PORT, webapp_url=WEBAPP_URL)
+    observability_runner = None
     try:
+        await web.TCPSite(runner, "0.0.0.0", PORT).start()
+        # Служебный сервер /metrics и детального /health — только на внутреннем
+        # интерфейсе (METRICS_HOST:METRICS_PORT); PORT остаётся публичным.
+        observability_runner = await start_observability_server(
+            METRICS_HOST, METRICS_PORT
+        )
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(
+                text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL)
+            )
+        )
+        await setup_commands(bot)
+        logger.info("app_started", port=PORT, webapp_url=WEBAPP_URL)
         await dp.start_polling(bot)
     finally:
+        await stop_observability_server(observability_runner)
         await runner.cleanup()
         await bot.session.close()
         close_ollama()

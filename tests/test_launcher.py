@@ -56,7 +56,51 @@ class LauncherSettingsTests(unittest.TestCase):
                 settings = launcher.read_settings(root)
         self.assertEqual(settings["port"], 8123)
         self.assertEqual(settings["admin_port"], 8124)
+        self.assertEqual(settings["metrics_host"], "127.0.0.1")
+        self.assertEqual(settings["metrics_port"], 9090)
         self.assertEqual(settings["api_base_url"], "http://localhost:8123")
+
+    def test_metrics_settings_can_be_overridden_and_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "METRICS_HOST=0.0.0.0\nMETRICS_PORT=\n", encoding="utf-8"
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                settings = launcher.read_settings(root)
+        self.assertEqual(settings["metrics_host"], "0.0.0.0")
+        self.assertEqual(settings["metrics_port"], 0)
+
+    def test_metrics_settings_are_normalized_and_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / ".env"
+            env_path.write_text(
+                "BOT_TOKEN=123:abc\n"
+                "WEBAPP_URL=https://app.test\n"
+                "PORT=8080\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                normalized, changed = launcher.save_settings(
+                    root,
+                    {
+                        "METRICS_HOST": " 0.0.0.0 ",
+                        "METRICS_PORT": " 9095 ",
+                        "OBSERVABILITY_TOKEN": " secret-token ",
+                    },
+                )
+                values = launcher.read_dotenv(env_path)
+            self.assertEqual(normalized["METRICS_HOST"], "0.0.0.0")
+            self.assertEqual(normalized["METRICS_PORT"], "9095")
+            self.assertEqual(normalized["OBSERVABILITY_TOKEN"], "secret-token")
+            self.assertEqual(values["METRICS_HOST"], "0.0.0.0")
+            self.assertEqual(values["METRICS_PORT"], "9095")
+            self.assertEqual(values["OBSERVABILITY_TOKEN"], "secret-token")
+            self.assertEqual(
+                set(changed),
+                {"METRICS_HOST", "METRICS_PORT", "OBSERVABILITY_TOKEN"},
+            )
 
     def test_read_settings_without_dotenv(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -234,6 +278,12 @@ class LauncherSettingsTests(unittest.TestCase):
                 ({"REDIS_TIMEOUT": "0"}, "REDIS_TIMEOUT"),
                 ({"LOG_LEVEL": "verbose"}, "LOG_LEVEL"),
                 ({"LOG_FORMAT": "xml"}, "LOG_FORMAT"),
+                ({"METRICS_HOST": "bad host"}, "METRICS_HOST"),
+                ({"METRICS_PORT": "abc"}, "METRICS_PORT"),
+                ({"METRICS_PORT": "70000"}, "METRICS_PORT"),
+                ({"METRICS_PORT": "-1"}, "METRICS_PORT"),
+                ({"METRICS_PORT": "8080"}, "METRICS_PORT"),
+                ({"METRICS_PORT": "8081"}, "METRICS_PORT"),
                 ({"ADMIN_IDS": "1,abc"}, "ADMIN_IDS"),
                 ({"BOT_TOKEN": "   "}, "BOT_TOKEN"),
                 ({"SALON_NAME": "x\ny"}, "SALON_NAME"),

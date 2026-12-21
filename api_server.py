@@ -14,11 +14,15 @@ from aiohttp import web
 
 from lira_beaty.integrations.ai_commands import close_ollama
 from lira_beaty.main import write_client_config
-from lira_beaty.infrastructure.config import PORT, TOKEN
+from lira_beaty.infrastructure.config import METRICS_HOST, METRICS_PORT, PORT, TOKEN
 from lira_beaty.infrastructure.database import close_db, init_db
 from lira_beaty.infrastructure.logging_setup import get_logger, setup_logging
 from lira_beaty.infrastructure.state import close_state
 from lira_beaty.web.app import create_app
+from lira_beaty.web.routes.observability import (
+    start_observability_server,
+    stop_observability_server,
+)
 
 logger = get_logger(__name__)
 
@@ -40,11 +44,18 @@ async def main(host: str = "0.0.0.0", port: int | None = None) -> None:
     app = build_app(bot=bot)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, host, port).start()
-    logger.info("web_server_started", host=host, port=port)
+    observability_runner = None
     try:
+        await web.TCPSite(runner, host, port).start()
+        # /metrics и детальный /health — на отдельном внутреннем порту
+        # (METRICS_HOST:METRICS_PORT), а не на публичном PORT.
+        observability_runner = await start_observability_server(
+            METRICS_HOST, METRICS_PORT
+        )
+        logger.info("web_server_started", host=host, port=port)
         await asyncio.Event().wait()
     finally:
+        await stop_observability_server(observability_runner)
         await runner.cleanup()
         if bot is not None:
             await bot.session.close()

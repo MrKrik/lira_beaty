@@ -1,13 +1,18 @@
-"""Тесты наблюдаемости: JSON-логи запросов, /health (БД, Redis, Ollama), /metrics."""
+"""Тесты наблюдаемости: JSON-логи запросов, публичный /health-liveness,
+служебные /metrics и полный /health (БД, Redis, Ollama) с Bearer-токеном."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import socket
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from prometheus_client.parser import text_string_to_metric_families
@@ -16,9 +21,14 @@ from lira_beaty.integrations import ai_commands
 from lira_beaty.infrastructure import healthchecks, logging_setup, metrics
 from lira_beaty.web.routes import observability
 from lira_beaty.web.routes.observability import (
+    create_observability_app,
     observability_middleware,
     setup_observability_routes,
+    start_observability_server,
+    stop_observability_server,
 )
+from lira_beaty.admin import create_admin_app
+from lira_beaty.web.app import create_app
 
 try:
     from tests._logging import capture_logs, json_lines
@@ -70,10 +80,50 @@ def make_middleware_app() -> web.Application:
     return app
 
 
-def make_observability_app() -> web.Application:
+def make_public_app() -> web.Application:
+    """Публичное приложение: только лёгкий /health."""
     app = web.Application()
     setup_observability_routes(app)
     return app
+
+
+def make_observability_app(token: str | None = None) -> web.Application:
+    """Служебное приложение: /metrics и полный /health."""
+    return create_observability_app(token=token)
+
+
+def make_service_checks():
+    return {
+        "database": {"ok": True, "status": "ok", "detail": "ok", "latency_ms": 1.0},
+        "redis": {"ok": True, "status": "ok", "detail": "ok", "latency_ms": 1.0},
+        "ollama": {"ok": True, "status": "ok", "detail": "ok", "latency_ms": 1.0},
+    }
+
+
+async def fetch(app, path, headers=None):
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        response = await client.get(path, headers=headers)
+        body = await response.text()
+        return response.status, response.headers, body
+    finally:
+        await client.close()
+
+
+async def fetch_many(app, items):
+    """Выполняет несколько GET-запросов одним TestClient в одном event loop."""
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        results = []
+        for path, headers in items:
+            response = await client.get(path, headers=headers)
+            body = await response.text()
+            results.append((response.status, response.headers, body))
+        return results
+    finally:
+        await client.close()
 
 
 class HttpObservabilityMiddlewareTests(unittest.TestCase):
@@ -308,6 +358,47 @@ class HttpObservabilityMiddlewareTests(unittest.TestCase):
         ]
         self.assertEqual(len(inner), 1)
         self.assertNotIn("user_id", inner[0])
+
+
+class PublicAppTests(unittest.TestCase):
+    def _assert_liveness_only(self, app):
+        db_check = AsyncMock(side_effect=AssertionError("check_database called"))
+        redis_check = AsyncMock(side_effect=AssertionError("check_redis called"))
+        ollama_check = AsyncMock(side_effect=AssertionError("check_ollama called"))
+        refresh = AsyncMock(side_effect=AssertionError("refresh called"))
+        with (
+            patch.object(healthchecks, "check_database", db_check),
+            patch.object(healthchecks, "check_redis", redis_check),
+            patch.object(healthchecks, "check_ollama", ollama_check),
+            patch.object(observability, "refresh_dependency_metrics", refresh),
+        ):
+            health, metrics = asyncio.run(
+                fetch_many(app, [("/health", None), ("/metrics", None)])
+            )
+        status, headers, body = health
+        metrics_status = metrics[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"status": "ok"})
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(metrics_status, 404)
+        for mock in (db_check, redis_check, ollama_check, refresh):
+            mock.assert_not_awaited()
+
+    def test_public_routes_app_health_is_liveness_only_and_metrics_hidden(self):
+        self._assert_liveness_only(make_public_app())
+
+    def test_real_public_apps_hide_metrics_and_use_liveness_health(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mini_app = create_app(None, Path(tmp))
+            for app in (mini_app, create_admin_app()):
+                paths = {
+                    route.resource.canonical
+                    for route in app.router.routes()
+                    if route.resource is not None
+                }
+                self.assertIn("/health", paths)
+                self.assertNotIn("/metrics", paths)
+                self._assert_liveness_only(app)
 
 
 class HealthEndpointTests(unittest.TestCase):
@@ -673,6 +764,198 @@ class MetricsEndpointTests(unittest.TestCase):
         self.assertEqual(len(parsed_logs), 1)
         self.assertEqual(parsed_logs[0]["action"], "publish")
         self.assertEqual(parsed_logs[0]["request_id"], "req-ai-ok")
+
+
+class ObservabilityTokenTests(unittest.TestCase):
+    def test_empty_token_leaves_service_app_open(self):
+        app = create_observability_app(token="")
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+        with patch.object(observability, "refresh_dependency_metrics", refresh):
+            results = asyncio.run(
+                fetch_many(app, [("/metrics", None), ("/health", None)])
+            )
+        self.assertEqual([status for status, _, _ in results], [200, 200])
+        self.assertEqual(refresh.await_count, 2)
+
+    def test_token_required_for_metrics_and_health(self):
+        app = create_observability_app(token="top-secret")
+        rejected_headers = [
+            None,
+            {"Authorization": "Bearer wrong"},
+            {"Authorization": "Basic top-secret"},
+            {"Authorization": "top-secret"},
+            {"Authorization": "Bearer "},
+            {"Authorization": "Bearer top-secre"},
+        ]
+        requests = []
+        for path in ("/health", "/metrics"):
+            requests.extend((path, headers) for headers in rejected_headers)
+            requests.append((path, {"Authorization": "Bearer top-secret"}))
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+        with patch.object(observability, "refresh_dependency_metrics", refresh):
+            results = asyncio.run(fetch_many(app, requests))
+
+        # refresh вызывается только для двух успешных (авторизованных) запросов.
+        self.assertEqual(refresh.await_count, 2)
+        for index, (path, headers) in enumerate(requests):
+            status, response_headers, body = results[index]
+            with self.subTest(path=path, headers=headers):
+                if headers in rejected_headers:
+                    self.assertEqual(status, 401)
+                    self.assertEqual(
+                        response_headers["WWW-Authenticate"], "Bearer"
+                    )
+                    continue
+                self.assertEqual(status, 200)
+                if path == "/metrics":
+                    self.assertIn("lira_http_requests_total", body)
+                else:
+                    payload = json.loads(body)
+                    self.assertEqual(payload["status"], "ok")
+                    self.assertEqual(
+                        set(payload["checks"]),
+                        {"database", "redis", "ollama"},
+                    )
+
+    def test_bearer_scheme_is_case_insensitive_and_extra_spaces_allowed(self):
+        app = create_observability_app(token="top-secret")
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+        headers = [
+            {"Authorization": "bearer top-secret"},
+            {"Authorization": "Bearer   top-secret  "},
+        ]
+        with patch.object(observability, "refresh_dependency_metrics", refresh):
+            results = asyncio.run(
+                fetch_many(app, [("/metrics", item) for item in headers])
+            )
+        for item, (status, _, _) in zip(headers, results):
+            with self.subTest(headers=item):
+                self.assertEqual(status, 200)
+
+    def test_token_default_is_taken_from_config(self):
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+        with (
+            patch.object(observability, "OBSERVABILITY_TOKEN", "env-token"),
+            patch.object(observability, "refresh_dependency_metrics", refresh),
+        ):
+            app = create_observability_app()
+            results = asyncio.run(
+                fetch_many(
+                    app,
+                    [
+                        ("/metrics", None),
+                        (
+                            "/metrics",
+                            {"Authorization": "Bearer env-token"},
+                        ),
+                    ],
+                )
+            )
+        self.assertEqual([status for status, _, _ in results], [401, 200])
+        self.assertEqual(refresh.await_count, 1)
+
+    def test_auth_failure_is_logged_with_request_id_and_counted(self):
+        app = create_observability_app(token="top-secret")
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+        with (
+            capture_logs() as buf,
+            patch.object(observability, "refresh_dependency_metrics", refresh),
+        ):
+            status, headers, _ = asyncio.run(
+                fetch(app, "/metrics", headers={"X-Request-ID": "req-auth"})
+            )
+        self.assertEqual(status, 401)
+        self.assertEqual(headers["X-Request-ID"], "req-auth")
+        refresh.assert_not_awaited()
+
+        records = json_lines(buf)
+        failed = [
+            item
+            for item in records
+            if item.get("event") == "observability_auth_failed"
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["request_id"], "req-auth")
+        self.assertEqual(failed[0]["level"], "warning")
+        access = [item for item in records if item.get("event") == "http_request"]
+        self.assertEqual(len(access), 1)
+        self.assertEqual(access[0]["route"], "/metrics")
+        self.assertEqual(access[0]["status"], 401)
+        self.assertEqual(access[0]["request_id"], "req-auth")
+
+
+class ObservabilityServerTests(unittest.TestCase):
+    def test_port_zero_disables_service_server(self):
+        async def flow():
+            self.assertIsNone(await start_observability_server("127.0.0.1", 0))
+            await stop_observability_server(None)
+
+        with capture_logs() as buf:
+            asyncio.run(flow())
+        events = [item.get("event") for item in json_lines(buf)]
+        self.assertNotIn("observability_server_started", events)
+
+    def test_starts_on_loopback_with_token_and_stops(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        refresh = AsyncMock(return_value=(make_service_checks(), "ok"))
+
+        async def flow():
+            with patch.object(
+                observability, "refresh_dependency_metrics", refresh
+            ):
+                runner = await start_observability_server(
+                    "127.0.0.1", port, token="tok"
+                )
+                self.assertIsNotNone(runner)
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        url = f"http://127.0.0.1:{port}/metrics"
+                        async with session.get(url) as response:
+                            self.assertEqual(response.status, 401)
+                            await response.text()
+                        auth = {"Authorization": "Bearer tok"}
+                        async with session.get(url, headers=auth) as response:
+                            self.assertEqual(response.status, 200)
+                            body = await response.text()
+                        self.assertIn("lira_http_requests_total", body)
+
+                        health_url = f"http://127.0.0.1:{port}/health"
+                        async with session.get(
+                            health_url, headers=auth
+                        ) as response:
+                            self.assertEqual(response.status, 200)
+                            payload = await response.json()
+                        self.assertEqual(payload["status"], "ok")
+                        self.assertEqual(
+                            set(payload["checks"]),
+                            {"database", "redis", "ollama"},
+                        )
+                finally:
+                    await stop_observability_server(runner)
+
+                async with aiohttp.ClientSession() as session:
+                    with self.assertRaises(aiohttp.ClientError):
+                        async with session.get(
+                            f"http://127.0.0.1:{port}/health"
+                        ) as response:
+                            await response.text()
+
+        with capture_logs() as buf:
+            asyncio.run(flow())
+        records = json_lines(buf)
+        events = [item.get("event") for item in records]
+        self.assertIn("observability_server_started", events)
+        self.assertIn("observability_server_stopped", events)
+        started = next(
+            item
+            for item in records
+            if item.get("event") == "observability_server_started"
+        )
+        self.assertEqual(started["host"], "127.0.0.1")
+        self.assertEqual(started["port"], port)
+        self.assertTrue(started["auth"])
 
 
 if __name__ == "__main__":

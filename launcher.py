@@ -195,6 +195,27 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         default="json",
     ),
     SettingField(
+        "METRICS_HOST", "Адрес метрик (METRICS_HOST)",
+        "Логирование и мониторинг",
+        "Интерфейс служебного сервера /metrics и /health; "
+        "127.0.0.1 — только локально, 0.0.0.0 — для Docker-сети/PaaS.",
+        default="127.0.0.1",
+    ),
+    SettingField(
+        "METRICS_PORT", "Порт метрик (METRICS_PORT)",
+        "Логирование и мониторинг",
+        "Порт служебного сервера /metrics и /health; 0 или пусто — не запускать. "
+        "Не должен совпадать с PORT и ADMIN_PORT.",
+        default="9090",
+    ),
+    SettingField(
+        "OBSERVABILITY_TOKEN", "Токен метрик (OBSERVABILITY_TOKEN)",
+        "Логирование и мониторинг",
+        "Bearer-токен для /metrics и /health служебного сервера; "
+        "пусто — без проверки (безопасно только на loopback).",
+        secret=True,
+    ),
+    SettingField(
         "DATABASE_URL", "Подключение к БД (DATABASE_URL)", "База данных",
         "PostgreSQL: postgresql+asyncpg://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@ХОСТ:ПОРТ/ИМЯ_БАЗЫ",
         secret=True,
@@ -586,6 +607,35 @@ def validate_settings(values: dict[str, str]) -> dict[str, str]:
         result["LOG_FORMAT"] = log_format
     else:
         errors.append("LOG_FORMAT: допустимо json или console")
+    metrics_host = result["METRICS_HOST"]
+    if not metrics_host:
+        result["METRICS_HOST"] = "127.0.0.1"
+    elif not re.fullmatch(r"[A-Za-z0-9._:-]+", metrics_host):
+        errors.append(
+            "METRICS_HOST: укажите IP-адрес или имя хоста без пробелов "
+            "(например, 127.0.0.1)"
+        )
+    raw_metrics_port = result["METRICS_PORT"]
+    metrics_port = 0
+    if not raw_metrics_port:
+        result["METRICS_PORT"] = "0"
+    else:
+        try:
+            metrics_port = int(raw_metrics_port)
+        except ValueError:
+            metrics_port = -1
+        if 0 <= metrics_port <= 65535:
+            result["METRICS_PORT"] = str(metrics_port)
+        else:
+            errors.append(
+                "METRICS_PORT: допустимо 0 (отключено) или целое число от 1 до 65535"
+            )
+            metrics_port = 0
+    if metrics_port > 0:
+        if port_ok and result["PORT"] == str(metrics_port):
+            errors.append("METRICS_PORT: не должен совпадать с PORT")
+        if admin_port_ok and result["ADMIN_PORT"] == str(metrics_port):
+            errors.append("METRICS_PORT: не должен совпадать с ADMIN_PORT")
     validate_database_url(result, errors)
 
     if errors:
@@ -652,9 +702,25 @@ def read_settings(root: Path = ROOT) -> dict:
         admin_port = int(get("ADMIN_PORT", str(port + 1)))
     except ValueError:
         admin_port = port + 1
+    # Пустое значение METRICS_PORT (в .env или окружении) отключает сервер,
+    # поэтому в отличие от остальных ключей не заменяем его значением по умолчанию.
+    if "METRICS_PORT" in os.environ:
+        raw_metrics_port = os.environ["METRICS_PORT"]
+    elif "METRICS_PORT" in dotenv:
+        raw_metrics_port = dotenv["METRICS_PORT"]
+    else:
+        raw_metrics_port = "9090"
+    try:
+        metrics_port = int(raw_metrics_port.strip() or "0")
+    except ValueError:
+        metrics_port = 0
+    if not 0 <= metrics_port <= 65535:
+        metrics_port = 0
     return {
         "port": port,
         "admin_port": admin_port,
+        "metrics_host": get("METRICS_HOST", "127.0.0.1").strip() or "127.0.0.1",
+        "metrics_port": metrics_port,
         "api_base_url": get("API_BASE_URL", f"http://localhost:{port}").rstrip("/"),
         "webapp_url": get("WEBAPP_URL", "").rstrip("/"),
         "ollama_model": get("OLLAMA_MODEL", "qwen2.5:1.5b"),
@@ -1498,10 +1564,17 @@ class LauncherApp:
 
     def _main_address_text(self) -> str:
         port = self.settings["port"]
-        return (
+        text = (
             f"Веб: http://localhost:{port}/   ·   "
             f"Админка: http://localhost:{port}/admin"
         )
+        metrics_port = self.settings.get("metrics_port", 0)
+        if metrics_port:
+            host = self.settings.get("metrics_host", "127.0.0.1")
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            text += f"   ·   Метрики: http://{host}:{metrics_port}/metrics"
+        return text
 
     def _component_meta_text(self, key: str) -> str:
         spec = COMPONENTS[key]
