@@ -1,10 +1,19 @@
-"""Товары в админ-панели: список, создание и редактирование карточек."""
+"""Товары в админ-панели: список, создание, редактирование и картинки в S3."""
+
+from pathlib import Path
 
 from aiohttp import web
 from sqlalchemy import func, select
 
-from ..infrastructure import database
+from ..infrastructure import database, storage
+from ..infrastructure.logging_setup import get_logger
 from ..infrastructure.models import Product
+
+logger = get_logger(__name__)
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+PLACEHOLDER_PATH = STATIC_DIR / "product-placeholder.jpg"
+ADMIN_PLACEHOLDER_URL = "/admin/api/product-placeholder.jpg"
 
 MAX_NAME = 200
 MAX_CATEGORY = 100
@@ -23,8 +32,22 @@ _PRODUCT_COLUMNS = (
     Product.emoji,
     Product.description,
     Product.sale,
+    Product.image_key,
     Product.active,
 )
+
+
+def _decorate(item: dict) -> dict:
+    """Добавляет к строке товара поля картинки для админ-панели."""
+    row = dict(item)
+    key = row.pop("image_key", None)
+    if key:
+        row["image_url"] = f"/admin/api/products/{row['id']}/image"
+        row["has_image"] = True
+    else:
+        row["image_url"] = ADMIN_PLACEHOLDER_URL
+        row["has_image"] = False
+    return row
 
 
 def _err(message: str, status: int = 400) -> web.Response:
@@ -53,7 +76,7 @@ async def _product_row(session, product_id: int) -> dict | None:
             select(*_PRODUCT_COLUMNS).where(Product.id == product_id)
         )
     ).mappings().first()
-    return dict(row) if row else None
+    return _decorate(row) if row else None
 
 
 def _parse_text(value, label: str, max_len: int, required: bool = False) -> str:
@@ -150,7 +173,7 @@ async def products_list(_: web.Request) -> web.Response:
                 )
             )
         ).mappings().all()
-    items = [dict(row) for row in rows]
+    items = [_decorate(row) for row in rows]
     return web.json_response(
         {
             "items": items,
@@ -203,3 +226,197 @@ async def product_update(request: web.Request) -> web.Response:
             await session.flush()
         item = await _product_row(session, product_id)
     return web.json_response({"ok": True, "item": item})
+
+
+class _UploadError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+async def product_image_placeholder(_: web.Request) -> web.Response:
+    """Заглушка картинки товара для отдельного запуска админ-панели."""
+    try:
+        data = PLACEHOLDER_PATH.read_bytes()
+    except OSError:
+        return _err("Файл заглушки не найден", 404)
+    return web.Response(
+        body=data,
+        content_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+async def _read_multipart_image(request: web.Request) -> bytes:
+    """Читает поле ``image`` из multipart-запроса с ограничением размера."""
+    content_type = (getattr(request, "content_type", "") or "").lower()
+    if not content_type.startswith("multipart/"):
+        raise _UploadError("Ожидается multipart/form-data с файлом в поле image")
+    limit = storage.max_image_bytes()
+    try:
+        reader = await request.multipart()
+    except Exception:
+        raise _UploadError("Некорректные данные формы") from None
+
+    found = False
+    overflow = False
+    total = 0
+    chunks: list[bytes] = []
+    try:
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            name = getattr(part, "name", None)
+            if name != "image" or found:
+                # Дочитываем лишние части, чтобы корректно завершить multipart.
+                while await part.read_chunk(65536):
+                    pass
+                continue
+            found = True
+            while True:
+                chunk = await part.read_chunk(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    overflow = True
+                    # Дочитываем остаток файла, чтобы не оборвать запрос.
+                    while await part.read_chunk(65536):
+                        pass
+                    break
+                chunks.append(chunk)
+    except _UploadError:
+        raise
+    except Exception:
+        raise _UploadError("Не удалось прочитать файл из формы") from None
+
+    if not found:
+        raise _UploadError("Выберите файл изображения (поле image)")
+    if overflow:
+        raise _UploadError(
+            f"Файл слишком большой: максимум {storage.format_size(limit)}", 413
+        )
+    return b"".join(chunks)
+
+
+def _storage_error(exc: Exception, prefix: str) -> web.Response:
+    if isinstance(exc, storage.StorageUnavailable):
+        return _err(f"Хранилище изображений недоступно: {exc}", 503)
+    return _err(f"{prefix}: {exc}", 502)
+
+
+async def product_image(request: web.Request) -> web.Response:
+    """Превью картинки товара для админ-панели (cookie-auth)."""
+    product_id = _int_id(request.match_info.get("product_id"))
+    if not product_id:
+        return _err("Товар не найден", 404)
+    async with database.async_session() as session:
+        row = (
+            await session.execute(
+                select(Product.id, Product.image_key).where(
+                    Product.id == product_id
+                )
+            )
+        ).mappings().first()
+    if not row:
+        return _err("Товар не найден", 404)
+    key = row["image_key"]
+    if not key:
+        return _err("У товара нет изображения", 404)
+    try:
+        data = await storage.get_image(key)
+    except storage.StorageNotFound:
+        return _err("Изображение не найдено", 404)
+    except storage.StorageError as exc:
+        return _storage_error(exc, "Не удалось получить изображение")
+    detected = storage.detect_image_type(data)
+    content_type = detected[0] if detected else storage.content_type_for_key(key)
+    return web.Response(
+        body=data,
+        content_type=content_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def product_image_upload(request: web.Request) -> web.Response:
+    """Загружает или заменяет картинку товара в S3 (multipart, поле image)."""
+    product_id = _int_id(request.match_info.get("product_id"))
+    if not product_id:
+        return _err("Товар не найден", 404)
+    try:
+        raw = await _read_multipart_image(request)
+        content_type, ext = storage.validate_image_bytes(raw)
+    except _UploadError as exc:
+        return _err(str(exc), exc.status)
+    except storage.ImageTooLarge as exc:
+        return _err(str(exc), 413)
+    except storage.ImageValidationError as exc:
+        return _err(str(exc), 400)
+
+    key = storage.make_key(f"products/{product_id}", ext)
+    old_key: str | None = None
+    product_exists = False
+    item: dict | None = None
+    try:
+        async with database.async_session() as session:
+            product = await session.scalar(
+                select(Product)
+                .where(Product.id == product_id)
+                .with_for_update()
+            )
+            if product is None:
+                product_exists = False
+            else:
+                product_exists = True
+                old_key = product.image_key
+                try:
+                    await storage.upload_image(key, raw, content_type)
+                except storage.StorageError as exc:
+                    return _storage_error(exc, "Не удалось загрузить изображение")
+                product.image_key = key
+                await session.flush()
+                item = await _product_row(session, product_id)
+    except storage.StorageError as exc:
+        return _storage_error(exc, "Не удалось загрузить изображение")
+    if not product_exists or item is None:
+        await storage.delete_image_quiet(key)
+        return _err("Товар не найден", 404)
+    if old_key and old_key != key:
+        await storage.delete_image_quiet(old_key)
+    logger.info(
+        "product_image_uploaded",
+        product_id=product_id,
+        content_type=content_type,
+        size=len(raw),
+    )
+    return web.json_response(
+        {"ok": True, "item": item, "message": "Изображение загружено"}
+    )
+
+
+async def product_image_delete(request: web.Request) -> web.Response:
+    """Удаляет картинку товара из S3 и очищает ссылку в БД."""
+    product_id = _int_id(request.match_info.get("product_id"))
+    if not product_id:
+        return _err("Товар не найден", 404)
+    old_key: str | None = None
+    async with database.async_session() as session:
+        product = await session.scalar(
+            select(Product).where(Product.id == product_id).with_for_update()
+        )
+        if product is None:
+            return _err("Товар не найден", 404)
+        old_key = product.image_key
+        if old_key:
+            product.image_key = None
+            await session.flush()
+        item = await _product_row(session, product_id)
+    if old_key:
+        await storage.delete_image_quiet(old_key)
+    logger.info(
+        "product_image_deleted", product_id=product_id, had_image=bool(old_key)
+    )
+    return web.json_response(
+        {"ok": True, "item": item, "message": "Изображение удалено"}
+    )

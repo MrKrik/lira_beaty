@@ -221,6 +221,40 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         secret=True,
         default="postgresql+asyncpg://postgres:postgres@localhost:5432/lira_beauty",
     ),
+    SettingField(
+        "S3_ENDPOINT", "Адрес S3 (S3_ENDPOINT)", "Хранилище картинок (S3/MinIO)",
+        "http://127.0.0.1:9000 для MinIO из docker-compose; "
+        "пусто — загрузка картинок отключена.",
+        default="http://127.0.0.1:9000",
+    ),
+    SettingField(
+        "S3_ACCESS_KEY", "Ключ доступа (S3_ACCESS_KEY)",
+        "Хранилище картинок (S3/MinIO)",
+        "MINIO_ROOT_USER из docker-compose.", secret=True, default="minioadmin",
+    ),
+    SettingField(
+        "S3_SECRET_KEY", "Секретный ключ (S3_SECRET_KEY)",
+        "Хранилище картинок (S3/MinIO)",
+        "MINIO_ROOT_PASSWORD из docker-compose.", secret=True, default="minioadmin",
+    ),
+    SettingField(
+        "S3_BUCKET", "Бакет (S3_BUCKET)", "Хранилище картинок (S3/MinIO)",
+        "Создаётся автоматически при первой загрузке.", default="lira-beauty",
+    ),
+    SettingField(
+        "S3_REGION", "Регион (S3_REGION)", "Хранилище картинок (S3/MinIO)",
+        "Для MinIO обычно us-east-1.", default="us-east-1",
+    ),
+    SettingField(
+        "S3_TIMEOUT", "Таймаут S3, сек (S3_TIMEOUT)",
+        "Хранилище картинок (S3/MinIO)", "Число от 0.1 до 60.", default="5",
+    ),
+    SettingField(
+        "MAX_PRODUCT_IMAGE_BYTES",
+        "Лимит размера картинки, байт (MAX_PRODUCT_IMAGE_BYTES)",
+        "Хранилище картинок (S3/MinIO)",
+        "Целое от 1024 до 52428800 (по умолчанию 5 МБ).", default="5242880",
+    ),
 )
 SETTINGS_GROUPS: tuple[str, ...] = tuple(
     dict.fromkeys(field.group for field in SETTINGS_FIELDS)
@@ -637,6 +671,33 @@ def validate_settings(values: dict[str, str]) -> dict[str, str]:
         if admin_port_ok and result["ADMIN_PORT"] == str(metrics_port):
             errors.append("METRICS_PORT: не должен совпадать с ADMIN_PORT")
     validate_database_url(result, errors)
+
+    url("S3_ENDPOINT", required=False)
+    s3_endpoint = result["S3_ENDPOINT"].rstrip("/")
+    result["S3_ENDPOINT"] = s3_endpoint
+    if s3_endpoint and re.match(r"^https?://[^\s]+$", s3_endpoint):
+        try:
+            parsed_s3 = urlsplit(s3_endpoint)
+            _ = parsed_s3.port
+        except ValueError:
+            errors.append("S3_ENDPOINT: некорректный адрес или порт")
+        else:
+            if not parsed_s3.hostname:
+                errors.append("S3_ENDPOINT: нужен адрес вида http://ХОСТ:ПОРТ")
+        if not result["S3_ACCESS_KEY"]:
+            errors.append(
+                "S3_ACCESS_KEY: обязательное поле при заданном S3_ENDPOINT"
+            )
+        if not result["S3_SECRET_KEY"]:
+            errors.append(
+                "S3_SECRET_KEY: обязательное поле при заданном S3_ENDPOINT"
+            )
+    if not result["S3_BUCKET"]:
+        result["S3_BUCKET"] = "lira-beauty"
+    if not result["S3_REGION"]:
+        result["S3_REGION"] = "us-east-1"
+    number("S3_TIMEOUT", 0.1, 60)
+    integer("MAX_PRODUCT_IMAGE_BYTES", 1024, 52428800)
 
     if errors:
         raise ValueError("Проверьте настройки:\n• " + "\n• ".join(errors))

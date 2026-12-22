@@ -128,6 +128,18 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 .product-old{text-decoration:line-through;color:var(--muted);font-weight:500;font-size:12px;margin-left:6px}
 .product-tags{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
 .product-empty{grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)}
+.product-thumb{width:100%;height:132px;border-radius:11px;overflow:hidden;background:#111;display:grid;place-items:center}
+.product-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.pimage{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.pimage-preview{width:128px;height:96px;border-radius:12px;overflow:hidden;background:#111;border:1px solid var(--line);display:grid;place-items:center;flex:0 0 auto}
+.pimage-preview img{width:100%;height:100%;object-fit:cover;display:block}
+.pimage-controls{display:flex;flex-direction:column;gap:7px;flex:1;min-width:180px}
+.pimage-file{font-size:12px;padding:7px 8px}
+.pimage-buttons{display:flex;gap:7px;flex-wrap:wrap}
+.chat-attach{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;user-select:none}
+.chat-form input[type=file]{display:none}
+.chat-file{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-top:8px;max-width:260px}
+.chat-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* calendar */
 .cal-nav{display:flex;gap:6px;flex-wrap:wrap}
@@ -295,13 +307,19 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
           <div class="chat-msg bot">
             Напишите команду, например: <b>«Выложи крем Beaty за 700 рублей»</b>
             или <b>«Добавь услугу маникюр с покрытием за 2000»</b>.<br>
+            Чтобы добавить или заменить фото товара, прикрепите изображение
+            (📷 Фото) и напишите: <b>«Добавь фото к крему Beaty»</b>.
+            Для удаления фото команда: <b>«Удали фото у крема Beaty»</b>.<br>
             Нейросеть вернёт JSON с типом и категорией, а изменение применится только после подтверждения.
           </div>
         </div>
         <form class="chat-form" id="chatForm">
           <input id="chatInput" placeholder="Команда для нейросети…" autocomplete="off" maxlength="1000">
+          <label class="ghost small chat-attach" for="chatImage" title="Прикрепить изображение товара">📷 Фото</label>
+          <input type="file" id="chatImage" accept="image/jpeg,image/png,image/webp,image/gif">
           <button class="primary" type="submit" id="chatSend">Отправить</button>
         </form>
+        <div class="chat-file hidden" id="chatFile"><span></span><button type="button" class="ghost small" id="chatFileClear" title="Убрать изображение">×</button></div>
         <div class="muted" id="chatHint" style="font-size:12px;margin-top:8px">Модель задаётся параметром OLLAMA_MODEL в .env</div>
       </div>
     </section>
@@ -362,6 +380,18 @@ async function api(path, opts = {}) {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const error = new Error(data.error || ('Ошибка HTTP ' + res.status));
+    error.status = res.status;
+    throw error;
+  }
+  return data;
+}
+
+async function uploadApi(path, form, method = 'POST') {
+  const res = await fetch(path, { credentials: 'same-origin', method, body: form });
   let data = {};
   try { data = await res.json(); } catch (_) {}
   if (!res.ok) {
@@ -634,7 +664,9 @@ function renderProducts() {
     const old = p.old_price ? `<span class="product-old">${esc(money(p.old_price))}</span>` : '';
     const sale = p.sale ? `<span class="badge ok">${esc(p.sale)}</span>` : '';
     const hidden = p.active ? '' : '<span class="badge bad">скрыт</span>';
+    const imageUrl = p.image_url || '/admin/api/product-placeholder.jpg';
     return `<button type="button" class="product-card ${p.active ? '' : 'inactive'}" data-product="${p.id}">
+      <div class="product-thumb"><img src="${esc(imageUrl)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/admin/api/product-placeholder.jpg'"></div>
       <div class="product-top">
         <div class="product-emoji">${esc(p.emoji || '🛍️')}</div>
         <div class="product-tags">${sale}${hidden}</div>
@@ -679,6 +711,17 @@ function openProduct(id) {
         <div class="field"><label for="pfSale">Акция / бейдж</label><input id="pfSale" maxlength="60" placeholder="например, Хит"></div>
         <div class="field"><label for="pfActive">Статус</label><select id="pfActive"><option value="1">В каталоге</option><option value="0">Скрыт</option></select></div>
         <div class="field full"><label for="pfDesc">Описание</label><textarea id="pfDesc" rows="3" maxlength="1000"></textarea></div>
+        <div class="field full"><label>Изображение товара</label>
+          <div class="pimage">
+            <div class="pimage-preview"><img id="pfImagePreview" src="${esc(product && product.has_image ? product.image_url : '/admin/api/product-placeholder.jpg')}" alt="Изображение товара" onerror="this.onerror=null;this.src='/admin/api/product-placeholder.jpg'"></div>
+            <div class="pimage-controls">
+              <input class="pimage-file" id="pfImageFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+              <div class="hint">JPEG, PNG, WebP или GIF до 5 МБ.${product ? ' Файл можно загрузить сразу или при сохранении.' : ' Файл загрузится после создания товара.'}</div>
+              <div class="pimage-buttons">${product ? '<button class="ghost small" type="button" id="pfImageUpload">Загрузить / заменить</button><button class="ghost small" type="button" id="pfImageDelete">Удалить изображение</button>' : ''}</div>
+              <div class="error" id="productImageError" style="margin-top:0"></div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="error" id="productError"></div>
       <div class="modal-actions">
@@ -694,6 +737,61 @@ function openProduct(id) {
   $('#pfSale').value = p.sale || '';
   $('#pfActive').value = p.active ? '1' : '0';
   $('#pfDesc').value = p.description || '';
+  const placeholderUrl = '/admin/api/product-placeholder.jpg';
+  const syncProductImage = (item) => {
+    if (!item) return;
+    const idx = state.products.findIndex(x => String(x.id) === String(item.id));
+    if (idx >= 0) state.products[idx] = item;
+    renderProducts();
+    const preview = $('#pfImagePreview');
+    if (preview) {
+      preview.onerror = () => { preview.onerror = null; preview.src = placeholderUrl; };
+      preview.src = item.has_image ? (item.image_url + '?v=' + Date.now()) : placeholderUrl;
+    }
+    const delBtn = $('#pfImageDelete');
+    if (delBtn) delBtn.disabled = !item.has_image;
+  };
+  const uploadProductImage = async (productId) => {
+    const input = $('#pfImageFile');
+    const errBox = $('#productImageError');
+    errBox.textContent = '';
+    const file = input && input.files && input.files[0];
+    if (!file) throw new Error('Выберите файл изображения');
+    const fd = new FormData();
+    fd.append('image', file);
+    const d = await uploadApi('/admin/api/products/' + encodeURIComponent(productId) + '/image', fd, 'POST');
+    input.value = '';
+    syncProductImage(d.item);
+    toast(d.message || 'Изображение загружено');
+  };
+  $('#pfImageFile').onchange = () => { $('#productImageError').textContent = ''; };
+  if ($('#pfImageUpload')) {
+    $('#pfImageUpload').onclick = async () => {
+      const btn = $('#pfImageUpload');
+      btn.disabled = true;
+      try { await uploadProductImage(state.editingProduct); }
+      catch (error) {
+        if (error.status === 401) handleError(error);
+        $('#productImageError').textContent = error.message;
+      } finally { btn.disabled = false; }
+    };
+    $('#pfImageDelete').onclick = async () => {
+      const btn = $('#pfImageDelete');
+      const errBox = $('#productImageError');
+      errBox.textContent = '';
+      if (!confirm('Удалить изображение товара?')) return;
+      btn.disabled = true;
+      try {
+        const d = await api('/admin/api/products/' + encodeURIComponent(state.editingProduct) + '/image', { method: 'DELETE' });
+        syncProductImage(d.item);
+        toast(d.message || 'Изображение удалено');
+      } catch (error) {
+        if (error.status === 401) handleError(error);
+        errBox.textContent = error.message;
+        btn.disabled = false;
+      }
+    };
+  }
   $('#modal').classList.remove('hidden');
   setTimeout(() => $('#pfName').focus(), 30);
   $('#productForm').onsubmit = async e => {
@@ -719,10 +817,25 @@ function openProduct(id) {
     const btn = $('#productSave');
     btn.disabled = true;
     try {
+      let savedId = wasEdit ? state.editingProduct : null;
       if (wasEdit) {
         await api('/admin/api/products/' + encodeURIComponent(state.editingProduct), { method: 'PUT', body: JSON.stringify(payload) });
       } else {
-        await api('/admin/api/products', { method: 'POST', body: JSON.stringify(payload) });
+        const created = await api('/admin/api/products', { method: 'POST', body: JSON.stringify(payload) });
+        savedId = created.item && created.item.id;
+      }
+      const fileInput = $('#pfImageFile');
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (file && savedId) {
+        try {
+          await uploadProductImage(savedId);
+        } catch (imageError) {
+          if (imageError.status === 401) handleError(imageError);
+          closeModal();
+          loadProducts();
+          toast((wasEdit ? 'Товар сохранён' : 'Товар добавлен') + ', но изображение не загружено: ' + imageError.message);
+          return;
+        }
       }
       closeModal();
       toast(wasEdit ? 'Товар сохранён' : 'Товар добавлен');
@@ -983,16 +1096,42 @@ function chatJson(parsed) {
   return '<pre>' + esc(JSON.stringify(parsed, null, 2)) + '</pre>';
 }
 
-async function sendAiCommand(text) {
-  chatAppend('user', esc(text));
+let chatImageFile = null;
+function setChatImage(file) {
+  chatImageFile = file || null;
+  const box = $('#chatFile');
+  if (!box) return;
+  if (chatImageFile) {
+    box.classList.remove('hidden');
+    box.querySelector('span').textContent = '📎 ' + chatImageFile.name;
+  } else {
+    box.classList.add('hidden');
+    box.querySelector('span').textContent = '';
+    const input = $('#chatImage');
+    if (input) input.value = '';
+  }
+}
+$('#chatImage').onchange = e => setChatImage(e.target.files && e.target.files[0]);
+$('#chatFileClear').onclick = () => setChatImage(null);
+
+async function sendAiCommand(text, file) {
+  chatAppend('user', esc(text) + (file ? '<div class="muted">📎 ' + esc(file.name) + '</div>' : ''));
   const sendBtn = $('#chatSend');
   sendBtn.disabled = true;
   const thinking = chatAppend('bot', '<span class="muted">⏳ Нейросеть разбирает команду…</span>');
   try {
-    const d = await api('/admin/api/ai/parse', {
-      method: 'POST',
-      body: JSON.stringify({ text }),
-    });
+    let d;
+    if (file) {
+      const fd = new FormData();
+      fd.append('text', text);
+      fd.append('image', file);
+      d = await uploadApi('/admin/api/ai/parse', fd, 'POST');
+    } else {
+      d = await api('/admin/api/ai/parse', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+    }
     thinking.remove();
     if (d.model) {
       $('#chatHint').textContent = 'Модель: ' + d.model + ' · изменение применяется только после подтверждения';
@@ -1001,6 +1140,7 @@ async function sendAiCommand(text) {
       (d.item_type_label ? d.item_type_label + ' · ' : '') + (d.action_label || d.action)
     ) + '</b>';
     if (d.category) html += '<div class="muted">Категория: ' + esc(title(d.category)) + '</div>';
+    if (d.image_attached) html += '<div class="muted">📎 Изображение приложено</div>';
     html += chatJson(d.parsed);
     const candidates = Array.isArray(d.candidates) ? d.candidates : [];
     const confidence = Number(d.confidence || 0);
@@ -1044,7 +1184,9 @@ $('#chatForm').onsubmit = e => {
   const text = $('#chatInput').value.trim();
   if (!text) return;
   $('#chatInput').value = '';
-  sendAiCommand(text);
+  const file = chatImageFile;
+  setChatImage(null);
+  sendAiCommand(text, file);
 };
 
 $('#chat').onclick = async e => {

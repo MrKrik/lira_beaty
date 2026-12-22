@@ -21,7 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.pool import NullPool
 
-from ..infrastructure import database, metrics, state
+from ..infrastructure import database, metrics, state, storage
 from ..infrastructure.config import (
     AI_PENDING_TTL,
     OLLAMA_CONNECT_TIMEOUT,
@@ -94,6 +94,13 @@ class ListingProfile(BaseModel):
         le=10_000_000,
         description="Цена в рублях (целое число); 0, если цена не указана",
     )
+    image_action: Literal["set", "delete", "none"] = Field(
+        default="none",
+        description=(
+            "Действие с изображением товара: set (добавить/заменить фото), "
+            "delete (удалить фото), none (с изображением ничего не делать)"
+        ),
+    )
 
 
 SYSTEM_PROMPT = """Ты парсер объявлений. Определи параметры из текста:
@@ -106,6 +113,10 @@ SYSTEM_PROMPT = """Ты парсер объявлений. Определи па
 - category: категория на русском с маленькой буквы (если не указана — определи сам, иначе "другое")
 - name: название товара или услуги
 - price: цена в рублях (целое число, при удалении всегда 0)
+- image_action: действие с картинкой товара:
+  * set: «добавь/загрузи/замени/обнови фото или картинку товара»
+  * delete: «удали/убери фото или картинку товара»
+  * none: обычная команда без работы с изображением
 
 Правила выбора name:
 - если в каталоге ниже есть подходящая позиция — используй её точное название и категорию;
@@ -124,6 +135,11 @@ SYSTEM_PROMPT = """Ты парсер объявлений. Определи па
 Текст: "Убери из каталога массаж" -> {"action": "delete", "item_type": "service", "category": "красота и здоровье", "name": "массаж", "price": 0}
 Текст: "Опубликуй крем для рук за 450" -> {"action": "publish", "item_type": "product", "category": "красота и уход", "name": "крем для рук", "price": 450}
 Текст: "Поставь цену 990 на гель для душа" -> {"action": "update", "item_type": "product", "category": "красота и уход", "name": "гель для душа", "price": 990}
+Текст: "Добавь фото к крему Beaty" -> {"action": "update", "item_type": "product", "category": "красота и уход", "name": "крем Beaty", "price": 0, "image_action": "set"}
+Текст: "Замени картинку у шампуня Balance" -> {"action": "update", "item_type": "product", "category": "волосы", "name": "шампунь Balance", "price": 0, "image_action": "set"}
+Текст: "Удали фото у крема Beaty" -> {"action": "update", "item_type": "product", "category": "красота и уход", "name": "крем Beaty", "price": 0, "image_action": "delete"}
+
+Если команда про картинку товара, используй action "update" и price 0 (если не меняется цена). Картинки бывают только у товаров (item_type "product"), не у услуг.
 """
 
 # Сколько активных позиций каталога показывать модели в промпте.
@@ -135,6 +151,29 @@ ACTION_LABELS = {
     "update": "Изменить цену",
     "unknown": "Действие не распознано",
 }
+
+IMAGE_ACTION_LABELS = {
+    "set": "Добавить / заменить изображение",
+    "delete": "Удалить изображение",
+}
+
+
+def command_label(parsed: dict) -> str:
+    """Человекочитаемое название действия с учётом работы с картинкой."""
+    if not isinstance(parsed, dict):
+        return ""
+    action = parsed.get("action")
+    label = ACTION_LABELS.get(action, str(action or ""))
+    image_action = parsed.get("image_action") or "none"
+    if image_action == "set":
+        if action == "update" and int(parsed.get("price") or 0) > 0:
+            return "Изменить цену и изображение"
+        if action == "publish":
+            return "Опубликовать с изображением"
+        return IMAGE_ACTION_LABELS["set"]
+    if image_action == "delete":
+        return IMAGE_ACTION_LABELS["delete"]
+    return label
 
 TYPE_LABELS = {
     "product": "Товар",
@@ -342,12 +381,24 @@ def _sanitize_profile_data(data: dict) -> dict:
     except (TypeError, ValueError):
         price = 0
     cleaned["price"] = max(0, min(price, 10_000_000))
+
+    image_action = cleaned.get("image_action")
+    if isinstance(image_action, str):
+        image_action = image_action.strip().lower()
+    if image_action not in ("set", "delete", "none"):
+        image_action = "none"
+    cleaned["image_action"] = image_action
     return cleaned
+
+
+def _dump_profile(model: ListingProfile) -> dict:
+    """Сериализует профиль, не добавляя служебные значения по умолчанию."""
+    return model.model_dump(exclude_defaults=True)
 
 
 def _validate_profile(raw: str) -> dict:
     try:
-        return ListingProfile.model_validate_json(raw).model_dump()
+        return _dump_profile(ListingProfile.model_validate_json(raw))
     except (ValidationError, ValueError) as first_exc:
         try:
             data = json.loads(raw)
@@ -357,9 +408,9 @@ def _validate_profile(raw: str) -> dict:
             ) from first_exc
         if isinstance(data, dict):
             try:
-                return ListingProfile.model_validate(
-                    _sanitize_profile_data(data)
-                ).model_dump()
+                return _dump_profile(
+                    ListingProfile.model_validate(_sanitize_profile_data(data))
+                )
             except ValidationError:
                 pass
         raise AiParseError(
@@ -759,6 +810,12 @@ async def analyze_command(parsed: dict, *, session=None) -> dict:
     if not isinstance(parsed, dict):
         return {"candidates": [], "confidence": 0, "can_apply": False}
     action = parsed.get("action")
+    image_action = parsed.get("image_action") or "none"
+    if image_action not in ("set", "delete"):
+        image_action = "none"
+    if image_action != "none" and action == "unknown" and parsed.get("name"):
+        # Команда только про изображение: применяем как изменение позиции.
+        action = "update"
     item_type = parsed.get("item_type")
     if item_type not in TYPE_LABELS:
         item_type = "unknown"
@@ -768,6 +825,9 @@ async def analyze_command(parsed: dict, *, session=None) -> dict:
     )
     confidence = candidates[0]["score"] if candidates else 0
     if action not in ACTION_LABELS or action == "unknown" or not name:
+        can_apply = False
+    elif image_action != "none" and item_type == "service":
+        # Картинки хранятся только у товаров.
         can_apply = False
     elif action in ("delete", "update"):
         can_apply = confidence >= MATCH_THRESHOLD
@@ -860,11 +920,22 @@ def _ambiguous(action: str, matches: list) -> dict:
     )
 
 
-async def apply_command(parsed: dict, *, session=None) -> dict:
+async def apply_command(
+    parsed: dict,
+    *,
+    image_key: str | None = None,
+    image_content_type: str | None = None,
+    session=None,
+) -> dict:
     """Применяет подтверждённую команду, записывая метрику и лог результата."""
     started = time.perf_counter()
     try:
-        result = await _apply_command_impl(parsed, session=session)
+        result = await _apply_command_impl(
+            parsed,
+            image_key=image_key,
+            image_content_type=image_content_type,
+            session=session,
+        )
     except Exception as exc:
         metrics.observe_ai_apply("unknown", False)
         logger.exception("ai_command_apply_failed", error=str(exc))
@@ -883,7 +954,39 @@ async def apply_command(parsed: dict, *, session=None) -> dict:
     return result
 
 
-async def _apply_command_impl(parsed: dict, *, session=None) -> dict:
+async def store_image_temp(data: bytes) -> tuple[str, str]:
+    """Проверяет изображение и загружает временный объект для AI-заявки.
+
+    Возвращает ``(ключ_в_S3, content_type)``. Ошибки валидации — ValueError
+    (``ImageTooLarge``/``ImageValidationError``), ошибки S3 — ``StorageError``.
+    """
+    content_type, ext = storage.validate_image_bytes(data)
+    key = storage.make_key("pending", ext)
+    await storage.upload_image(key, data, content_type)
+    return key, content_type
+
+
+def image_key_consumed(parsed: dict, result: dict) -> bool:
+    """Стал ли временный ключ картинки картинкой товара после применения."""
+    if not isinstance(parsed, dict) or not isinstance(result, dict):
+        return False
+    if not result.get("ok"):
+        return False
+    if (parsed.get("image_action") or "none") != "set":
+        return False
+    action = parsed.get("action")
+    if action == "unknown" and parsed.get("name"):
+        action = "update"
+    return action in ("publish", "update")
+
+
+async def _apply_command_impl(
+    parsed: dict,
+    *,
+    image_key: str | None = None,
+    image_content_type: str | None = None,
+    session=None,
+) -> dict:
     """Применяет подтверждённую команду к каталогу товаров и услуг."""
     if not isinstance(parsed, dict):
         return _result(False, "unknown", "Некорректные данные команды")
@@ -891,11 +994,16 @@ async def _apply_command_impl(parsed: dict, *, session=None) -> dict:
     action = parsed.get("action")
     if action not in ACTION_LABELS:
         action = "unknown"
+    image_action = parsed.get("image_action") or "none"
+    if image_action not in ("set", "delete"):
+        image_action = "none"
     item_type = parsed.get("item_type")
     if item_type not in TYPE_LABELS:
         item_type = "unknown"
     name = _normalize_name(parsed.get("name", ""))
     category = _normalize_category(parsed.get("category", ""))
+    if image_action != "none" and action == "unknown" and name:
+        action = "update"
     try:
         price = int(parsed.get("price") or 0)
     except (TypeError, ValueError):
@@ -909,21 +1017,55 @@ async def _apply_command_impl(parsed: dict, *, session=None) -> dict:
             item_type=item_type,
             category=category,
         )
+    if image_action == "set" and not image_key:
+        return _result(
+            False,
+            action,
+            "К команде не приложено изображение.",
+            item_type=item_type,
+            category=category,
+        )
+
+    cleanup_keys: list[str] = []
+
+    async def run(active_session):
+        return await _apply_in_session(
+            active_session,
+            action,
+            item_type,
+            name,
+            category,
+            price,
+            image_action=image_action,
+            image_key=image_key,
+            cleanup_keys=cleanup_keys,
+        )
 
     if session is not None:
-        return await _apply_in_session(
-            session, action, item_type, name, category, price
-        )
-    async with database.async_session() as own_session:
-        return await _apply_in_session(
-            own_session, action, item_type, name, category, price
-        )
+        result = await run(session)
+    else:
+        async with database.async_session() as own_session:
+            result = await run(own_session)
+    for old_key in cleanup_keys:
+        await storage.delete_image_quiet(old_key)
+    return result
 
 
 async def _apply_in_session(
-    session, action: str, item_type: str, name: str, category: str, price: int
+    session,
+    action: str,
+    item_type: str,
+    name: str,
+    category: str,
+    price: int,
+    *,
+    image_action: str = "none",
+    image_key: str | None = None,
+    cleanup_keys: list[str] | None = None,
 ) -> dict:
     # Сериализует одновременные изменения каталога через AI-ассистента.
+    if cleanup_keys is None:
+        cleanup_keys = []
     await database.lock_key(session, "ai-catalog")
     matches = await _find_listings(item_type, name, category, session=session)
     if len(matches) > 1:
@@ -950,6 +1092,15 @@ async def _apply_in_session(
             )
         if matches:
             found_type, row = matches[0]
+            if image_action != "none" and found_type != "product":
+                return _result(
+                    False,
+                    action,
+                    "Изображения есть только у товаров, а не у услуг.",
+                    item_type=found_type,
+                    category=row["category"] or "другое",
+                    item_id=row["id"],
+                )
             old_category = row["category"] or "другое"
             # Категорию меняем только при точном совпадении названия:
             # иначе похожая позиция могла бы незаметно переехать в другую группу.
@@ -961,15 +1112,35 @@ async def _apply_in_session(
                 new_category = old_category
             note = _match_note(name, row["name"])
             model = _model(found_type)
+            values: dict = {"price": price, "active": 1, "category": new_category}
+            old_key = row.get("image_key") if found_type == "product" else None
+            image_note = ""
+            if image_action == "set":
+                values["image_key"] = image_key
+                if old_key and old_key != image_key:
+                    cleanup_keys.append(old_key)
+                image_note = (
+                    " Изображение заменено."
+                    if old_key
+                    else " Изображение добавлено."
+                )
+            elif image_action == "delete" and found_type == "product":
+                if old_key:
+                    values["image_key"] = None
+                    cleanup_keys.append(old_key)
+                    image_note = " Изображение удалено."
+                else:
+                    image_note = " Изображения у товара уже нет."
             await session.execute(
                 update(model)
                 .where(model.id == row["id"])
-                .values(price=price, active=1, category=new_category)
+                .values(**values)
             )
             if found_type == "product":
                 message = (
                     f"Товар «{row['name']}» снова в продаже, "
-                    f"категория «{new_category}», цена {price} {SYMBOL}.{note}"
+                    f"категория «{new_category}», цена {price} {SYMBOL}."
+                    f"{note}{image_note}"
                 )
             else:
                 message = (
@@ -986,6 +1157,7 @@ async def _apply_in_session(
             )
 
         if item_type == "product":
+            has_new_image = image_action == "set"
             product = Product(
                 name=name,
                 category=category,
@@ -994,17 +1166,33 @@ async def _apply_in_session(
                 emoji="🛍️",
                 description="",
                 sale=None,
+                image_key=image_key if has_new_image else None,
                 active=1,
             )
             session.add(product)
             await session.flush()
+            message = (
+                f"Товар «{name}» добавлен в категорию «{category}»: "
+                f"{price} {SYMBOL}."
+            )
+            if has_new_image:
+                message += " Изображение добавлено."
             return _result(
                 True,
                 action,
-                f"Товар «{name}» добавлен в категорию «{category}»: {price} {SYMBOL}.",
+                message,
                 item_type="product",
                 category=category,
                 item_id=product.id,
+            )
+
+        if image_action != "none":
+            return _result(
+                False,
+                action,
+                "Изображения есть только у товаров, а не у услуг.",
+                item_type="service",
+                category=category,
             )
 
         service = Service(
@@ -1027,7 +1215,8 @@ async def _apply_in_session(
         )
 
     if action == "update":
-        if price <= 0:
+        image_only = price <= 0
+        if image_only and image_action == "none":
             return _result(
                 False,
                 action,
@@ -1054,19 +1243,58 @@ async def _apply_in_session(
             new_category = category
         else:
             new_category = old_category
+        if image_action != "none" and found_type != "product":
+            return _result(
+                False,
+                action,
+                "Изображения есть только у товаров, а не у услуг.",
+                item_type=found_type,
+                category=old_category,
+                item_id=row["id"],
+            )
         model = _model(found_type)
-        await session.execute(
-            update(model)
-            .where(model.id == row["id"])
-            .values(price=price, category=new_category)
-        )
-        message = (
-            f"Цена {_type_genitive(found_type)} «{row['name']}» изменена: "
-            f"{old_price} → {price} {SYMBOL}."
-            f"{_match_note(name, row['name'])}"
-        )
-        if new_category != old_category:
-            message += f" Категория: «{old_category}» → «{new_category}»."
+        values: dict = {}
+        if not image_only:
+            values["price"] = price
+            values["category"] = new_category
+        old_key = row.get("image_key") if found_type == "product" else None
+        if image_action == "set":
+            values["image_key"] = image_key
+        elif image_action == "delete" and found_type == "product":
+            values["image_key"] = None
+        if values:
+            await session.execute(
+                update(model)
+                .where(model.id == row["id"])
+                .values(**values)
+            )
+        if old_key and image_action in ("set", "delete") and old_key != image_key:
+            cleanup_keys.append(old_key)
+
+        parts: list[str] = []
+        if not image_only:
+            parts.append(
+                f"Цена {_type_genitive(found_type)} «{row['name']}» изменена: "
+                f"{old_price} → {price} {SYMBOL}."
+                f"{_match_note(name, row['name'])}"
+            )
+            if new_category != old_category:
+                parts.append(
+                    f"Категория: «{old_category}» → «{new_category}»."
+                )
+        if image_action == "set":
+            parts.append(
+                f"Изображение товара «{row['name']}» заменено."
+                if old_key
+                else f"Изображение товара «{row['name']}» добавлено."
+            )
+        elif image_action == "delete":
+            parts.append(
+                f"Изображение товара «{row['name']}» удалено."
+                if old_key
+                else f"У товара «{row['name']}» уже нет изображения."
+            )
+        message = " ".join(parts)
         return _result(
             True,
             action,
@@ -1120,7 +1348,15 @@ async def _apply_in_session(
     return _result(False, action, "Неизвестное действие")
 
 
-async def create_pending(parsed: dict, *, source: str, user_id: int | None = None, text: str = "") -> str:
+async def create_pending(
+    parsed: dict,
+    *,
+    source: str,
+    user_id: int | None = None,
+    text: str = "",
+    image_key: str | None = None,
+    image_content_type: str | None = None,
+) -> str:
     """Сохраняет разобранную команду в Redis до подтверждения и возвращает её id.
 
     TTL задаёт ``AI_PENDING_TTL``: по истечении срока заявка исчезает сама.
@@ -1133,6 +1369,9 @@ async def create_pending(parsed: dict, *, source: str, user_id: int | None = Non
         "text": text,
         "created": time.time(),
     }
+    if image_key:
+        payload["image_key"] = image_key
+        payload["image_content_type"] = image_content_type or ""
     await state.get_state_store().set_json(
         state.pending_key(pending_id), payload, AI_PENDING_TTL
     )

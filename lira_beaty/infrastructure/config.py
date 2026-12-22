@@ -77,6 +77,19 @@ AI_PENDING_TTL = int(os.getenv("AI_PENDING_TTL", "600"))
 REDIS_URL = os.getenv("REDIS_URL", "").strip()
 REDIS_TIMEOUT = float(os.getenv("REDIS_TIMEOUT", "2"))
 
+# S3/MinIO для картинок товаров. Пустой S3_ENDPOINT отключает хранилище
+# (загрузка вернёт понятную ошибку, товары показывают заглушку).
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://127.0.0.1:9000").strip().rstrip("/")
+S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "minioadmin").strip()
+S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "minioadmin").strip()
+S3_BUCKET = os.getenv("S3_BUCKET", "lira-beauty").strip() or "lira-beauty"
+S3_REGION = os.getenv("S3_REGION", "us-east-1").strip() or "us-east-1"
+S3_TIMEOUT = float(os.getenv("S3_TIMEOUT", "5"))
+# Максимальный размер загружаемой картинки товара, байт (по умолчанию 5 МБ).
+MAX_PRODUCT_IMAGE_BYTES = int(
+    os.getenv("MAX_PRODUCT_IMAGE_BYTES", str(5 * 1024 * 1024))
+)
+
 # Структурированное логирование: JSON по умолчанию, console — для разработки.
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
 LOG_FORMAT = os.getenv("LOG_FORMAT", "json").strip().lower() or "json"

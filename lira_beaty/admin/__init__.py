@@ -13,7 +13,15 @@ from .calendar import (
 from .health import health, invoice_check
 from .orders import cancel_order, order_detail, orders, overview
 from .pages import admin_page
-from .products import product_create, product_update, products_list
+from .products import (
+    product_create,
+    product_image,
+    product_image_delete,
+    product_image_placeholder,
+    product_image_upload,
+    product_update,
+    products_list,
+)
 from ..web.routes.observability import (
     observability_middleware,
     setup_observability_routes,
@@ -35,6 +43,14 @@ def setup_admin_routes(app: web.Application) -> None:
             web.post("/admin/api/orders/{booking_id}/cancel", cancel_order),
             web.get("/admin/api/products", products_list),
             web.post("/admin/api/products", product_create),
+            web.get(
+                "/admin/api/product-placeholder.jpg", product_image_placeholder
+            ),
+            web.get("/admin/api/products/{product_id}/image", product_image),
+            web.post("/admin/api/products/{product_id}/image", product_image_upload),
+            web.delete(
+                "/admin/api/products/{product_id}/image", product_image_delete
+            ),
             web.put("/admin/api/products/{product_id}", product_update),
             web.get("/admin/api/calendar", calendar_list),
             web.get("/admin/api/services", services_list),

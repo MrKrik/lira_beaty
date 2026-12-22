@@ -89,7 +89,7 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertTrue(EXPECTED_INDEXES <= _public_indexes())
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0001_initial",
+            "0002_product_images",
         )
         self.assertEqual(fetch_scalar("select count(*) from services"), 6)
         self.assertEqual(fetch_scalar("select count(*) from products"), 6)
@@ -129,7 +129,7 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertEqual(fetch_scalar("select count(*) from products"), 6)
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0001_initial",
+            "0002_product_images",
         )
 
     def test_seed_defaults_skips_non_empty_catalog(self):
@@ -158,7 +158,7 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertTrue(EXPECTED_INDEXES <= _public_indexes())
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0001_initial",
+            "0002_product_images",
         )
 
 

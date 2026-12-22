@@ -104,6 +104,7 @@ class Product(Base):
     emoji: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     sale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     active: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )

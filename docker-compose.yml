@@ -1,10 +1,11 @@
 # Инфраструктура для локального запуска и нескольких экземпляров приложения.
 #
-#   docker compose up -d redis ollama
+#   docker compose up -d redis ollama minio
 #   docker compose exec ollama ollama pull qwen2.5:1.5b
 #
 # Приложение запускается на хосте как обычно (python bot.py / api_server.py)
-# и подключается к Redis и Ollama через 127.0.0.1 (значения по умолчанию в .env).
+# и подключается к Redis, Ollama и MinIO через 127.0.0.1
+# (значения по умолчанию в .env).
 name: lira-beauty
 
 services:
@@ -27,6 +28,27 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+    restart: unless-stopped
+
+  # S3-совместимое хранилище для картинок товаров.
+  # API: http://127.0.0.1:9000, консоль: http://127.0.0.1:9001
+  minio:
+    image: coollabsio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "${S3_PORT:-9000}:9000"
+      - "${S3_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   ollama:
@@ -54,3 +76,4 @@ services:
 volumes:
   redis-data:
   ollama-models:
+  minio-data:

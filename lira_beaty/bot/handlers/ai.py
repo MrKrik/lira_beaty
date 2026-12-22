@@ -19,13 +19,17 @@ from ...integrations.ai_commands import (
     apply_command,
     build_system_prompt,
     cancel_pending,
+    command_label,
     create_pending,
     format_parsed,
     get_pending,
+    image_key_consumed,
     parse_command,
     pop_pending,
+    store_image_temp,
     with_candidate,
 )
+from ...infrastructure import storage
 from ...infrastructure.config import ADMINS
 from ...infrastructure.logging_setup import get_logger
 from ...infrastructure.state import StateUnavailable
@@ -92,24 +96,24 @@ def _candidates_block(candidates: list[dict]) -> str:
     return "\n\nПохожие позиции каталога:\n" + "\n".join(lines)
 
 
-async def _drop_pending(pending_id: str) -> None:
-    """Удаляет заявку, если она ещё нужна; ошибка Redis не должна мешать ответу."""
+async def _drop_pending(pending_id: str, image_key: str | None = None) -> None:
+    """Удаляет заявку (и временную картинку), ошибка Redis не мешает ответу."""
     try:
         await cancel_pending(pending_id)
     except StateUnavailable:
         pass
+    if image_key:
+        await storage.delete_image_quiet(image_key)
 
 
-@router.message(admin_only, F.text)
-async def ai_text(m: Message):
-    text = (m.text or "").strip()
-    if not text or text.startswith("/"):
-        return
-
-    try:
-        await m.bot.send_chat_action(m.chat.id, "typing")
-    except Exception:
-        pass
+async def _process_ai_message(
+    m: Message,
+    text: str,
+    *,
+    image_key: str | None = None,
+    image_content_type: str | None = None,
+) -> None:
+    """Разбирает команду, сохраняет заявку и присылает подтверждение."""
     try:
         # Каталог для промпта читаем из PostgreSQL асинхронно, а синхронный
         # вызов Ollama уводим в отдельный поток, чтобы не блокировать loop.
@@ -118,57 +122,82 @@ async def ai_text(m: Message):
             parse_command, text, system_prompt=system_prompt
         )
     except AiError as exc:
+        if image_key:
+            await storage.delete_image_quiet(image_key)
         logger.warning(
             "ai_parse_failed",
             source="telegram",
             error=str(exc),
             text_length=len(text),
         )
-        return await m.answer(
-            f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
-        )
+        await m.answer(f"⚠️ {html.escape(str(exc))}", parse_mode="HTML")
+        return
     except Exception as exc:
+        if image_key:
+            await storage.delete_image_quiet(image_key)
         logger.exception(
             "ai_parse_failed",
             source="telegram",
             error=str(exc),
             text_length=len(text),
         )
-        return await m.answer(
+        await m.answer(
             f"⚠️ Не удалось разобрать команду: {html.escape(str(exc))}",
             parse_mode="HTML",
         )
+        return
+
+    if (parsed.get("image_action") or "none") == "set" and not image_key:
+        logger.warning(
+            "ai_parse_image_missing", source="telegram", text_length=len(text)
+        )
+        await m.answer(
+            "📷 К команде с изображением нужно приложить фото. "
+            "Отправьте фото с подписью-командой, например: "
+            "«Добавь фото к крему Beaty».",
+            parse_mode="HTML",
+        )
+        return
 
     try:
         pending_id = await create_pending(
-            parsed, source="telegram", user_id=m.from_user.id, text=text
+            parsed,
+            source="telegram",
+            user_id=m.from_user.id,
+            text=text,
+            image_key=image_key,
+            image_content_type=image_content_type,
         )
     except StateUnavailable as exc:
+        if image_key:
+            await storage.delete_image_quiet(image_key)
         logger.error(
             "ai_pending_save_failed", source="telegram", error=str(exc)
         )
-        return await m.answer(
-            f"⚠️ {html.escape(str(exc))}", parse_mode="HTML"
-        )
+        await m.answer(f"⚠️ {html.escape(str(exc))}", parse_mode="HTML")
+        return
     logger.info(
         "ai_parse_succeeded",
         source="telegram",
         pending_id=pending_id,
         action=parsed.get("action"),
         item_type=parsed.get("item_type"),
+        image_attached=bool(image_key),
+        image_action=parsed.get("image_action") or "none",
     )
-    label = ACTION_LABELS.get(parsed["action"], parsed["action"])
+    label = command_label(parsed)
     type_label = TYPE_LABELS.get(parsed["item_type"], parsed["item_type"])
     category = parsed.get("category") or "другое"
 
     if parsed["action"] == "unknown" or not parsed.get("name"):
-        await _drop_pending(pending_id)
-        return await m.answer(
+        await _drop_pending(pending_id, image_key)
+        await m.answer(
             "🧠 <b>Разобрано нейросетью</b>\n"
             f"{_parsed_block(parsed)}\n"
             "Действие не распознано — изменения не применены.",
             parse_mode="HTML",
         )
+        return
 
     analysis = await analyze_command(parsed)
     candidates = analysis["candidates"]
@@ -182,30 +211,104 @@ async def ai_text(m: Message):
         f"категория: <b>{html.escape(category)}</b>\n"
         f"Действие: <b>{html.escape(label)}</b>"
     )
+    if image_key:
+        header += "\n📎 Изображение приложено"
     if suggest:
         header += f"\nСовпадение с каталогом: <b>{confidence}%</b>"
 
     if not analysis["can_apply"]:
         if not candidates:
-            await _drop_pending(pending_id)
-            return await m.answer(
+            await _drop_pending(pending_id, image_key)
+            await m.answer(
                 f"{header}\n\n"
                 "Похожих позиций в каталоге не найдено — изменения не применены. "
                 "Уточните название.",
                 parse_mode="HTML",
             )
-        return await m.answer(
+            return
+        await m.answer(
             f"{header}{extra}\n\n"
             "Совпадение неуверенное — выберите подходящую позицию или отмените.",
             reply_markup=_keyboard(pending_id, suggest, confirm=False),
             parse_mode="HTML",
         )
+        return
 
     await m.answer(
         f"{header}{extra}\n\n"
         "Подтвердить изменение каталога?",
         reply_markup=_keyboard(pending_id, suggest),
         parse_mode="HTML",
+    )
+
+
+@router.message(admin_only, F.text)
+async def ai_text(m: Message):
+    text = (m.text or "").strip()
+    if not text or text.startswith("/"):
+        return
+
+    try:
+        await m.bot.send_chat_action(m.chat.id, "typing")
+    except Exception:
+        pass
+    await _process_ai_message(m, text)
+
+
+@router.message(admin_only, F.photo)
+async def ai_photo(m: Message):
+    """Фото с подписью-командой: картинка уходит в S3, подпись — в AI-разбор."""
+    caption = (m.caption or "").strip()
+    if not caption or caption.startswith("/"):
+        await m.answer(
+            "📷 Пришлите фото с подписью-командой, например: "
+            "«Добавь фото к крему Beaty» или «Замени фото у шампуня Balance»."
+        )
+        return
+    try:
+        await m.bot.send_chat_action(m.chat.id, "typing")
+    except Exception:
+        pass
+    try:
+        file = await m.bot.get_file(m.photo[-1].file_id)
+        downloaded = await m.bot.download_file(file.file_path)
+        if hasattr(downloaded, "getvalue"):
+            data = downloaded.getvalue()
+        else:
+            data = bytes(downloaded)
+    except Exception as exc:
+        logger.warning(
+            "ai_photo_download_failed", source="telegram", error=str(exc)
+        )
+        await m.answer("⚠️ Не удалось скачать фото из Telegram. Попробуйте ещё раз.")
+        return
+
+    try:
+        image_key, image_content_type = await store_image_temp(data)
+    except storage.ImageTooLarge as exc:
+        await m.answer(f"⚠️ {html.escape(str(exc))}", parse_mode="HTML")
+        return
+    except storage.ImageValidationError as exc:
+        await m.answer(f"⚠️ {html.escape(str(exc))}", parse_mode="HTML")
+        return
+    except storage.StorageUnavailable as exc:
+        await m.answer(
+            f"⚠️ Хранилище изображений недоступно: {html.escape(str(exc))}",
+            parse_mode="HTML",
+        )
+        return
+    except storage.StorageError as exc:
+        await m.answer(
+            f"⚠️ Не удалось загрузить изображение: {html.escape(str(exc))}",
+            parse_mode="HTML",
+        )
+        return
+
+    await _process_ai_message(
+        m,
+        caption,
+        image_key=image_key,
+        image_content_type=image_content_type,
     )
 
 
@@ -239,6 +342,8 @@ async def ai_decision(cq: CallbackQuery):
         return await cq.answer("Эта заявка создана другим админом", show_alert=True)
 
     parsed = item["parsed"]
+    image_key = item.get("image_key") if isinstance(item, dict) else None
+    image_content_type = item.get("image_content_type") if isinstance(item, dict) else None
     if decision == "pick":
         kind = {"p": "product", "s": "service"}.get(kind_code)
         if not kind:
@@ -249,6 +354,8 @@ async def ai_decision(cq: CallbackQuery):
             return await cq.answer(str(exc), show_alert=True)
 
     parsed_block = _parsed_block(parsed)
+    if image_key:
+        parsed_block += "\n📎 Изображение приложено"
 
     if decision == "cancel":
         try:
@@ -266,6 +373,8 @@ async def ai_decision(cq: CallbackQuery):
                 "Заявка не найдена или истекла. Отправьте команду заново.",
                 show_alert=True,
             )
+        if image_key:
+            await storage.delete_image_quiet(image_key)
         logger.info(
             "ai_pending_cancelled",
             source="telegram",
@@ -290,11 +399,22 @@ async def ai_decision(cq: CallbackQuery):
             "Заявка не найдена или истекла. Отправьте команду заново.",
             show_alert=True,
         )
+    image_key = popped.get("image_key")
+    image_content_type = popped.get("image_content_type")
     if decision == "confirm":
         parsed = popped["parsed"]
     try:
-        result = await apply_command(parsed)
+        if image_key:
+            result = await apply_command(
+                parsed,
+                image_key=image_key,
+                image_content_type=image_content_type,
+            )
+        else:
+            result = await apply_command(parsed)
     except Exception as exc:
+        if image_key:
+            await storage.delete_image_quiet(image_key)
         logger.exception(
             "ai_confirm_apply_failed",
             pending_id=pending_id,
@@ -308,6 +428,8 @@ async def ai_decision(cq: CallbackQuery):
                 parse_mode="HTML",
             )
         return await cq.answer("Ошибка применения", show_alert=True)
+    if image_key and not image_key_consumed(parsed, result):
+        await storage.delete_image_quiet(image_key)
     logger.info(
         "ai_decision_applied",
         pending_id=pending_id,

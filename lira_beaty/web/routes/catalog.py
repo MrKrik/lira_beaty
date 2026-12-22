@@ -7,9 +7,11 @@ from sqlalchemy import select
 
 from .errors import err
 from ...domain.booking import free_slots
-from ...infrastructure import database
+from ...infrastructure import database, storage
 from ...infrastructure.config import DAYS_AHEAD, SALON, SYMBOL
 from ...infrastructure.models import Product, Service
+
+PRODUCT_PLACEHOLDER_URL = "/static/product-placeholder.jpg"
 
 
 def _categories(rows: list, key: str = "category") -> list[dict]:
@@ -70,14 +72,61 @@ async def api_products(req):
                 Product.emoji,
                 Product.description.label("desc"),
                 Product.sale,
+                Product.image_key,
             )
             .where(Product.active == 1)
             .order_by(Product.category, Product.id)
         )
         rows = [dict(row) for row in result.mappings().all()]
+    for row in rows:
+        key = row.pop("image_key", None)
+        if key:
+            row["image_url"] = f"/api/products/{row['id']}/image"
+            row["has_image"] = True
+        else:
+            row["image_url"] = PRODUCT_PLACEHOLDER_URL
+            row["has_image"] = False
     categories = _categories(rows, key="cat")
     rows = _filter_category(rows, req.query.get("category"), key="cat")
     return web.json_response({"products": rows, "categories": categories})
+
+
+async def api_product_image(req):
+    """Отдаёт картинку товара из S3; без картинки — 404 (клиент показывает заглушку)."""
+    try:
+        product_id = int(req.match_info.get("product_id", ""))
+    except (TypeError, ValueError):
+        return err("Товар не найден", 404)
+    async with database.async_session() as session:
+        row = (
+            await session.execute(
+                select(Product.id, Product.image_key).where(Product.id == product_id)
+            )
+        ).mappings().first()
+    if not row:
+        return err("Товар не найден", 404)
+    key = row["image_key"]
+    if not key:
+        return err("У товара нет изображения", 404)
+    try:
+        data = await storage.get_image(key)
+    except storage.StorageNotFound:
+        return err("Изображение не найдено", 404)
+    except storage.StorageUnavailable as exc:
+        return web.json_response(
+            {"error": f"Хранилище изображений недоступно: {exc}"}, status=503
+        )
+    except storage.StorageError as exc:
+        return web.json_response(
+            {"error": f"Не удалось получить изображение: {exc}"}, status=502
+        )
+    detected = storage.detect_image_type(data)
+    content_type = detected[0] if detected else storage.content_type_for_key(key)
+    return web.Response(
+        body=data,
+        content_type=content_type,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 async def api_categories(_):

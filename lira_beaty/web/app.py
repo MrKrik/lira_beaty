@@ -7,6 +7,7 @@ from aiohttp import web
 from .routes.catalog import (
     api_availability,
     api_categories,
+    api_product_image,
     api_products,
     api_services,
     api_slots,
@@ -43,6 +44,7 @@ def create_app(bot, static_dir: Path) -> web.Application:
             web.get("/", index),
             web.get("/api/services", api_services),
             web.get("/api/products", api_products),
+            web.get("/api/products/{product_id}/image", api_product_image),
             web.get("/api/categories", api_categories),
             web.get("/api/availability", api_availability),
             web.get("/api/slots", api_slots),

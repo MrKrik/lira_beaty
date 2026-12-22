@@ -1,7 +1,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -840,6 +840,310 @@ class MatchingImprovementTests(CatalogTestCase):
             run(ai_commands.with_candidate(parsed, "unknown", 1))
         with self.assertRaises(ai_commands.AiError):
             run(ai_commands.with_candidate(parsed, "product", "abc"))
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 32
+
+
+class ImageCommandTests(CatalogTestCase):
+    def image_key(self, product_id):
+        return self.db.scalar(
+            "select image_key from products where id=:id", {"id": product_id}
+        )
+
+    def test_parse_keeps_image_action_and_omits_default(self):
+        payload = {
+            "action": "update",
+            "item_type": "product",
+            "category": "мебель",
+            "name": "стол",
+            "price": 0,
+            "image_action": "set",
+        }
+        with patch.object(ai_commands, "ollama", FakeOllama(payload)):
+            parsed = ai_commands.parse_command("Замени фото у стола")
+        self.assertEqual(parsed, payload)
+        self.assertEqual(
+            ai_commands.command_label(parsed), "Добавить / заменить изображение"
+        )
+        parsed_delete = dict(payload, image_action="delete")
+        with patch.object(ai_commands, "ollama", FakeOllama(parsed_delete)):
+            parsed = ai_commands.parse_command("Удали фото у стола")
+        self.assertEqual(parsed["image_action"], "delete")
+        self.assertEqual(ai_commands.command_label(parsed), "Удалить изображение")
+        self.assertEqual(
+            ai_commands.command_label(
+                {"action": "update", "price": 900, "image_action": "set"}
+            ),
+            "Изменить цену и изображение",
+        )
+        self.assertEqual(
+            ai_commands.command_label(
+                {"action": "publish", "price": 0, "image_action": "set"}
+            ),
+            "Опубликовать с изображением",
+        )
+
+        no_image = {
+            "action": "publish",
+            "item_type": "product",
+            "category": "мебель",
+            "name": "стул",
+            "price": 500,
+        }
+        with patch.object(ai_commands, "ollama", FakeOllama(no_image)):
+            parsed = ai_commands.parse_command("Выложи стул за 500")
+        self.assertEqual(parsed, no_image)
+        self.assertNotIn("image_action", parsed)
+        self.assertEqual(ai_commands.command_label(parsed), "Добавить / выложить")
+
+    def test_publish_with_image_sets_key_on_new_product(self):
+        parsed = {
+            "action": "publish",
+            "item_type": "product",
+            "category": "электроника",
+            "name": "Наушники",
+            "price": 1500,
+            "image_action": "set",
+        }
+        delete = AsyncMock()
+        with patch.object(ai_commands.storage, "delete_image_quiet", delete):
+            result = run(
+                ai_commands.apply_command(
+                    parsed,
+                    image_key="pending/abc.jpg",
+                    image_content_type="image/jpeg",
+                )
+            )
+        self.assertTrue(result["ok"], result)
+        self.assertIn("Изображение добавлено", result["message"])
+        self.assertEqual(self.image_key(result["item_id"]), "pending/abc.jpg")
+        delete.assert_not_awaited()
+
+    def test_publish_reactivates_product_with_new_image_and_cleans_old(self):
+        self.db.execute(
+            "update products set image_key='products/3/old.jpg' where id=3"
+        )
+        parsed = {
+            "action": "publish",
+            "item_type": "product",
+            "category": "красота и уход",
+            "name": "Старый крем",
+            "price": 700,
+            "image_action": "set",
+        }
+        delete = AsyncMock()
+        with patch.object(ai_commands.storage, "delete_image_quiet", delete):
+            result = run(
+                ai_commands.apply_command(
+                    parsed, image_key="pending/new.jpg", image_content_type="image/jpeg"
+                )
+            )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["item_id"], 3)
+        self.assertIn("Изображение заменено", result["message"])
+        row = self.db.one("select image_key, active from products where id=3")
+        self.assertEqual(row["image_key"], "pending/new.jpg")
+        self.assertEqual(row["active"], 1)
+        delete.assert_awaited_once_with("products/3/old.jpg")
+
+    def test_image_only_update_replaces_image_and_keeps_price(self):
+        self.db.execute(
+            "update products set image_key='products/1/old.jpg' where id=1"
+        )
+        parsed = {
+            "action": "update",
+            "item_type": "product",
+            "category": "другое",
+            "name": "кабель",
+            "price": 0,
+            "image_action": "set",
+        }
+        analysis = run(ai_commands.analyze_command(parsed))
+        self.assertTrue(analysis["can_apply"])
+        delete = AsyncMock()
+        with patch.object(ai_commands.storage, "delete_image_quiet", delete):
+            result = run(
+                ai_commands.apply_command(
+                    parsed, image_key="pending/new.png", image_content_type="image/png"
+                )
+            )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            result["message"], "Изображение товара «Кабель» заменено."
+        )
+        row = self.db.one("select price, active, image_key from products where id=1")
+        self.assertEqual(row["price"], 300)
+        self.assertEqual(row["active"], 1)
+        self.assertEqual(row["image_key"], "pending/new.png")
+        delete.assert_awaited_once_with("products/1/old.jpg")
+
+    def test_image_delete_clears_key_and_removes_object(self):
+        self.db.execute(
+            "update products set image_key='products/2/old.jpg' where id=2"
+        )
+        parsed = {
+            "action": "update",
+            "item_type": "product",
+            "category": "другое",
+            "name": "стол",
+            "price": 0,
+            "image_action": "delete",
+        }
+        delete = AsyncMock()
+        with patch.object(ai_commands.storage, "delete_image_quiet", delete):
+            result = run(ai_commands.apply_command(parsed))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            result["message"], "Изображение товара «Стол» удалено."
+        )
+        row = self.db.one("select active, price, image_key from products where id=2")
+        self.assertIsNone(row["image_key"])
+        self.assertEqual(row["active"], 1)
+        self.assertEqual(row["price"], 5000)
+        delete.assert_awaited_once_with("products/2/old.jpg")
+        self.assertFalse(
+            ai_commands.image_key_consumed(parsed, result),
+            "удаление картинки не расходует новый ключ",
+        )
+
+    def test_image_delete_without_existing_image_is_ok(self):
+        parsed = {
+            "action": "update",
+            "item_type": "product",
+            "category": "другое",
+            "name": "стол",
+            "price": 0,
+            "image_action": "delete",
+        }
+        delete = AsyncMock()
+        with patch.object(ai_commands.storage, "delete_image_quiet", delete):
+            result = run(ai_commands.apply_command(parsed))
+        self.assertTrue(result["ok"], result)
+        self.assertIn("уже нет изображения", result["message"])
+        delete.assert_not_awaited()
+
+    def test_image_set_requires_key(self):
+        parsed = {
+            "action": "update",
+            "item_type": "product",
+            "category": "другое",
+            "name": "стол",
+            "price": 0,
+            "image_action": "set",
+        }
+        result = run(ai_commands.apply_command(parsed))
+        self.assertFalse(result["ok"])
+        self.assertIn("не приложено изображение", result["message"])
+        self.assertIsNone(self.image_key(2))
+
+    def test_image_actions_rejected_for_services(self):
+        for image_action in ("set", "delete"):
+            parsed = {
+                "action": "update",
+                "item_type": "service",
+                "category": "волосы",
+                "name": "Стрижка",
+                "price": 0,
+                "image_action": image_action,
+            }
+            analysis = run(ai_commands.analyze_command(parsed))
+            self.assertFalse(analysis["can_apply"])
+            result = run(
+                ai_commands.apply_command(parsed, image_key="pending/x.jpg")
+            )
+            self.assertFalse(result["ok"])
+            self.assertIn("только у товаров", result["message"])
+            self.assertEqual(
+                self.db.scalar("select price from services where id=3"), 2500
+            )
+
+    def test_image_key_consumed_cases(self):
+        ok = {"ok": True, "action": "update"}
+        set_parsed = {"action": "update", "image_action": "set"}
+        self.assertTrue(ai_commands.image_key_consumed(set_parsed, ok))
+        self.assertTrue(
+            ai_commands.image_key_consumed(
+                {"action": "publish", "image_action": "set"},
+                {"ok": True, "action": "publish"},
+            )
+        )
+        # Модель вернула unknown, но с названием — apply трактует как update.
+        self.assertTrue(
+            ai_commands.image_key_consumed(
+                {
+                    "action": "unknown",
+                    "name": "Крем",
+                    "image_action": "set",
+                },
+                ok,
+            )
+        )
+        self.assertFalse(
+            ai_commands.image_key_consumed(
+                {"action": "delete", "image_action": "set"},
+                {"ok": True, "action": "delete"},
+            )
+        )
+        self.assertFalse(
+            ai_commands.image_key_consumed(
+                set_parsed, {"ok": False, "action": "update"}
+            )
+        )
+        self.assertFalse(
+            ai_commands.image_key_consumed(
+                {"action": "update", "image_action": "delete"},
+                {"ok": True, "action": "update"},
+            )
+        )
+        self.assertFalse(ai_commands.image_key_consumed(set_parsed, None))
+
+    def test_store_image_temp_validates_and_uploads_to_pending(self):
+        upload = AsyncMock(return_value="pending/x.jpg")
+        with patch.object(ai_commands.storage, "upload_image", upload):
+            key, content_type = run(ai_commands.store_image_temp(JPEG))
+        self.assertRegex(key, r"^pending/[0-9a-f]{32}\.jpg$")
+        self.assertEqual(content_type, "image/jpeg")
+        upload.assert_awaited_once_with(key, JPEG, "image/jpeg")
+
+        with self.assertRaises(ai_commands.storage.ImageValidationError):
+            run(ai_commands.store_image_temp(b"not an image"))
+        with patch.object(ai_commands.storage.config, "MAX_PRODUCT_IMAGE_BYTES", 8):
+            with self.assertRaises(ai_commands.storage.ImageTooLarge):
+                run(ai_commands.store_image_temp(JPEG))
+        with patch.object(
+            ai_commands.storage,
+            "upload_image",
+            AsyncMock(side_effect=ai_commands.storage.StorageUnavailable("down")),
+        ):
+            with self.assertRaises(ai_commands.storage.StorageUnavailable):
+                run(ai_commands.store_image_temp(JPEG))
+
+    def test_pending_keeps_image_key_and_content_type(self):
+        use_memory_state(self)
+        pending_id = run(
+            ai_commands.create_pending(
+                {"action": "update", "item_type": "product", "name": "Стол"},
+                source="web",
+                text="замени фото",
+                image_key="pending/abc.jpg",
+                image_content_type="image/jpeg",
+            )
+        )
+        item = run(ai_commands.get_pending(pending_id))
+        self.assertEqual(item["image_key"], "pending/abc.jpg")
+        self.assertEqual(item["image_content_type"], "image/jpeg")
+
+        plain_id = run(
+            ai_commands.create_pending(
+                {"action": "publish", "item_type": "product", "name": "Стол"},
+                source="web",
+                text="добавь стол",
+            )
+        )
+        plain = run(ai_commands.get_pending(plain_id))
+        self.assertNotIn("image_key", plain)
+        self.assertNotIn("image_content_type", plain)
 
 
 if __name__ == "__main__":
