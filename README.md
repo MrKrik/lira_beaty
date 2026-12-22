@@ -132,10 +132,11 @@ Backend сам раздаёт `lira_beaty/web/static/index.html` на `/`, по�
 ```env
 WEBAPP_URL=https://lira-backend.tuna.am
 API_BASE_URL=https://lira-backend.tuna.am
-CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
 ```
 
-Запустите `python bot.py`, поднимите туннель tuna к порту `8080` и откройте `https://lira-backend.tuna.am/` как Mini App. `lira_beaty/web/static/config.js` создастся автоматически.
+`CORS_ALLOWED_ORIGINS` можно не дублировать: origins из `WEBAPP_URL` и `API_BASE_URL` добавляются в список разрешённых автоматически. Переменная нужна только для дополнительных origin'ов.
+
+Запустите `python bot.py`, поднимите туннель tuna к порту `8080` и откройте `https://lira-backend.tuna.am/` как Mini App. `/config.js` отдаётся из `API_BASE_URL` при каждом запросе (с `Cache-Control: no-store`), поэтому после смены адреса tuna достаточно обновить `WEBAPP_URL` и `API_BASE_URL` в `.env` и перезапустить сервер — старый адрес не закэшируется браузером.
 
 ### Вариант B — отдельный frontend-туннель (Live Server)
 
@@ -145,7 +146,6 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
    ```env
    WEBAPP_URL=https://lira-frontend.tuna.am
    API_BASE_URL=https://lira-backend.tuna.am
-   CORS_ALLOWED_ORIGINS=https://lira-frontend.tuna.am
    ```
 2. Создайте файл `lira_beaty/web/static/config.local.js` из шаблона:
    ```bash
@@ -162,7 +162,7 @@ CORS_ALLOWED_ORIGINS=https://lira-backend.tuna.am
    ```
 4. Перезапустите `bot.py`, обновите страницу frontend-туннеля.
 
-`lira_beaty/web/static/config.js` генерируется ботом из `API_BASE_URL` и перезаписывается при каждом запуске. `lira_beaty/web/static/config.local.js` бот не трогает, он загружается после `config.js` и переопределяет `API_BASE`; файл добавлен в `.gitignore`. Если backend и frontend используют один и тот же туннель, `config.local.js` не нужен.
+`lira_beaty/web/static/config.js` генерируется ботом из `API_BASE_URL` и перезаписывается при каждом запуске; тот же адрес отдаётся по `GET /config.js` напрямую из env без кэширования. `lira_beaty/web/static/config.local.js` бот не трогает, он загружается после `config.js` и переопределяет `API_BASE`; файл добавлен в `.gitignore`. Если backend и frontend используют один и тот же туннель, `config.local.js` не нужен. Если картинка товара не загрузилась с адреса `API_BASE` (например, старый туннель уже недоступен), Mini App автоматически пробует тот же путь на текущем origin страницы и затем заглушку — поэтому смена адреса tuna не ломает изображения.
 
 ## Проверка
 Откройте `API_BASE_URL/api/services`. Должен вернуться JSON с полями `services` и `categories`. Категории также доступны через `GET /api/categories`, а фильтрация — через `?category=...` у `/api/services` и `/api/products`. В ответе `GET /api/products` у каждого товара есть `image_url` (`/api/products/{id}/image`, если картинка загружена, иначе `/static/product-placeholder.jpg`) и `has_image`; сама картинка отдаётся по `GET /api/products/{id}/image`, а без картинки — 404, и Mini App показывает стандартную заглушку с логотипом Lira Beauty (`lira_beaty/web/static/product-placeholder.jpg`).

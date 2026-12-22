@@ -1,6 +1,7 @@
 """Настройки приложения, читаемые из .env."""
 
 import os
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -25,11 +26,31 @@ ADMINS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.str
 SALON = os.getenv("SALON_NAME", "Студия Лира")
 PORT = int(os.getenv("PORT", "8080"))
 API_BASE_URL = os.getenv("API_BASE_URL", f"http://localhost:{PORT}").strip().rstrip("/")
+
+
+def _http_origin(url: str) -> str:
+    """Возвращает origin (scheme://host[:port]) для http(s)-адреса."""
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return ""
+
+
 CORS_ALLOWED_ORIGINS = [
-    x.strip()
+    x.strip().rstrip("/")
     for x in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5500").split(",")
     if x.strip()
 ]
+# Адреса из WEBAPP_URL и API_BASE_URL разрешаем автоматически: при смене
+# туннеля (tuna и т.п.) достаточно обновить эти переменные в .env.
+for _public_url in (WEBAPP_URL, API_BASE_URL):
+    _origin = _http_origin(_public_url)
+    if _origin and _origin not in CORS_ALLOWED_ORIGINS:
+        CORS_ALLOWED_ORIGINS.append(_origin)
+
 HOLD_SECONDS = int(os.getenv("HOLD_SECONDS", "900"))
 OPEN_HOUR = int(os.getenv("OPEN_HOUR", "10"))
 CLOSE_HOUR = int(os.getenv("CLOSE_HOUR", "20"))

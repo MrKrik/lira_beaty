@@ -1,9 +1,11 @@
 """HTTP API для Telegram Mini App."""
 
+import json
 from pathlib import Path
 
 from aiohttp import web
 
+from ..infrastructure.config import API_BASE_URL
 from .routes.catalog import (
     api_availability,
     api_categories,
@@ -33,11 +35,26 @@ def create_app(bot, static_dir: Path) -> web.Application:
     )
     app["bot"] = bot
 
+    async def config_js(_):
+        # Отдаём конфигурацию из env при каждом запросе и без кеширования:
+        # после смены адреса туннеля и перезапуска сервера браузер не должен
+        # держать старый API_BASE.
+        payload = (
+            "window.APP_CONFIG = "
+            + json.dumps({"API_BASE": API_BASE_URL}, ensure_ascii=False)
+            + ";"
+        )
+        return web.Response(
+            text=payload,
+            content_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def config_local(_):
         path = static_dir / "config.local.js"
         if not path.exists():
             raise web.HTTPNotFound()
-        return web.FileResponse(path)
+        return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
     app.add_routes(
         [
@@ -49,7 +66,7 @@ def create_app(bot, static_dir: Path) -> web.Application:
             web.get("/api/availability", api_availability),
             web.get("/api/slots", api_slots),
             web.get("/api/profile", api_profile),
-            web.get("/config.js", lambda _: web.FileResponse(static_dir / "config.js")),
+            web.get("/config.js", config_js),
             web.get("/config.local.js", config_local),
             web.static("/static", static_dir),
             web.post("/api/promo", api_promo),
