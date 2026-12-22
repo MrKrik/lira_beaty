@@ -29,12 +29,14 @@ TABLES = (
     "bookings",
     "promos",
     "products",
+    "product_categories",
     "services",
     "users",
 )
 SERIAL_TABLES = (
     "services",
     "products",
+    "product_categories",
     "bookings",
     "product_orders",
     "product_order_items",

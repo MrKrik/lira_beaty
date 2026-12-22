@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from .config import DATABASE_URL as CONFIG_DATABASE_URL
-from .models import Base, Product, Service
+from .models import Base, Product, ProductCategory, Service
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 ALEMBIC_INI = ROOT_DIR / "alembic.ini"
@@ -142,6 +142,23 @@ async def seed_defaults(conn: AsyncConnection) -> None:
                 for _, name, category, price, old_price, emoji, description, sale in SEED_PRODUCTS
             ],
         )
+    # Категории товаров хранятся отдельно: так на вкладке «Товары» можно
+    # создать пустую категорию и наполнять её товарами.
+    existing_categories = {
+        str(name).casefold()
+        for name in (await conn.execute(select(ProductCategory.name))).scalars()
+    }
+    product_categories = (
+        await conn.execute(select(Product.category).distinct())
+    ).scalars()
+    missing = []
+    for raw in product_categories:
+        name = (raw or "").strip()
+        if name and name.casefold() not in existing_categories:
+            existing_categories.add(name.casefold())
+            missing.append({"name": name})
+    if missing:
+        await conn.execute(insert(ProductCategory), missing)
 
 
 def run_migrations(database_url: str | None = None) -> None:

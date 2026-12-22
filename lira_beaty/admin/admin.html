@@ -128,6 +128,17 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 .product-old{text-decoration:line-through;color:var(--muted);font-weight:500;font-size:12px;margin-left:6px}
 .product-tags{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
 .product-empty{grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)}
+.category-create{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;padding:11px 12px;border:1px dashed var(--line);border-radius:13px;background:#fdfaf8}
+.category-create input{flex:1;min-width:180px;width:auto}
+.category-create .primary{white-space:nowrap}
+.category-create .hint{flex-basis:100%;font-size:11px;color:var(--muted)}
+.category-list{display:flex;flex-direction:column;gap:16px}
+.category-block{border:1px solid var(--line);border-radius:16px;padding:14px;background:#fdfaf8}
+.category-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.category-head h3{font:700 17px Manrope,sans-serif;margin:0}
+.category-actions{display:flex;gap:6px;flex-wrap:wrap}
+.category-empty{grid-column:1/-1;padding:18px;text-align:center;color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:11px;background:#fff}
+.fixed-field{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fbf7f3;color:var(--ink);font-weight:700}
 .product-thumb{width:100%;height:132px;border-radius:11px;overflow:hidden;background:#111;display:grid;place-items:center}
 .product-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .pimage{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
@@ -150,11 +161,14 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
 .cal-cell{min-height:108px;border:1px solid var(--line);border-radius:12px;background:#fdfaf8;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .cal-cell.other{opacity:.45;background:#fbf7f3}
 .cal-cell.today{border-color:var(--accent);box-shadow:0 0 0 2px #815b5022}
+.cal-cell.clickable{cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
+.cal-cell.clickable:hover{border-color:var(--accent);background:#fff}
+.cal-cell.clickable:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .cal-daynum{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:800;color:var(--muted)}
 .cal-cell.today .cal-daynum{color:var(--accent)}
-.cal-day-btn{border:0;background:none;padding:1px 6px;margin-left:-5px;border-radius:6px;font:inherit;color:inherit;cursor:pointer;line-height:1.5;text-decoration:underline dotted #cdbfb8;text-underline-offset:2px}
-.cal-day-btn:hover{background:var(--accent);color:#fff;text-decoration:none}
-.cal-day-count{font-size:10px;font-weight:700;background:var(--soft);color:var(--muted);border-radius:20px;padding:1px 6px}
+.cal-day-date{display:inline-grid;place-items:center;min-width:23px;height:23px;padding:0 5px;border-radius:7px;font-size:11px;font-weight:800;line-height:1}
+.cal-cell.today .cal-day-date{background:var(--accent);color:#fff}
+.cal-day-count{font-size:10px;font-weight:700;background:var(--soft);color:var(--muted);border-radius:20px;padding:1px 6px;pointer-events:none}
 .cal-booking{display:block;width:100%;text-align:left;border:0;border-radius:7px;padding:4px 6px;font:600 11px/1.3 Manrope,sans-serif;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--soft);color:var(--ink)}
 .cal-booking:hover{filter:brightness(.96)}
 .cal-booking b{font-weight:800}
@@ -210,6 +224,7 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
       <button data-tab="orders">Заказы</button>
       <button data-tab="calendar">Календарь</button>
       <button data-tab="products">Товары</button>
+      <button data-tab="services">Услуги</button>
       <button data-tab="ai">Ассистент</button>
       <button data-tab="health">Проверка</button>
     </nav>
@@ -278,7 +293,7 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
           <span class="badge warn">Ожидает</span>
           <span class="badge bad">Отменено</span>
           <span class="badge">Тестовая</span>
-          <span class="muted">Нажмите на число, чтобы добавить запись, или на запись — чтобы изменить дату, время, услугу, клиента или стоимость.</span>
+          <span class="muted">Нажмите на день в календаре, чтобы добавить запись, или на запись — чтобы изменить дату, время, услугу, клиента или стоимость.</span>
         </div>
         <div class="cal-scroll">
           <div class="cal-weekdays"><div>Пн</div><div>Вт</div><div>Ср</div><div>Чт</div><div>Пт</div><div>Сб</div><div>Вс</div></div>
@@ -293,10 +308,27 @@ td .hint,.hint{font-size:11px;color:var(--muted)}
           <div><h2>Товары</h2><span class="muted" id="productsMeta"></span></div>
           <div class="filters" style="margin:0">
             <input type="search" id="productQuery" placeholder="Поиск по названию или категории" style="width:240px" aria-label="Поиск товаров">
-            <button class="primary" id="addProduct" type="button">Добавить товар</button>
           </div>
         </div>
-        <div class="product-grid" id="productGrid"></div>
+        <form class="category-create" id="categoryForm">
+          <input id="newCategoryName" maxlength="100" placeholder="Название новой категории" autocomplete="off" aria-label="Название новой категории">
+          <button class="primary" type="submit" id="addCategory">Добавить категорию</button>
+          <span class="hint">Категории и товары в них создаются здесь, на вкладке. В карточке товара задаются только его поля и изображение.</span>
+        </form>
+        <div class="category-list" id="productGrid"></div>
+      </div>
+    </section>
+
+    <section id="tab-services" class="hidden">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>Услуги</h2><span class="muted" id="servicesMeta"></span></div>
+          <div class="filters" style="margin:0">
+            <input type="search" id="serviceQuery" placeholder="Поиск по названию или категории" style="width:240px" aria-label="Поиск услуг">
+            <button class="primary" id="addService" type="button">Добавить услугу</button>
+          </div>
+        </div>
+        <div class="product-grid" id="serviceGrid"></div>
       </div>
     </section>
 
@@ -352,7 +384,8 @@ const monthKey = d => isoDay(d).slice(0, 7);
 const state = {
   tab: 'overview', symbol: '₽', timer: null, current: null,
   orders: { status: 'all', date: '', q: '', offset: 0, total: 0, items: [] },
-  products: [], productQuery: '', editingProduct: null,
+  products: [], productQuery: '', editingProduct: null, categories: [], productCategory: null,
+  services: [], serviceQuery: '', editingService: null,
   calendar: { month: monthKey(new Date()), items: [], meta: null },
   bookingServices: [],
 };
@@ -444,6 +477,7 @@ function loadCurrent() {
   if (state.tab === 'orders') return loadOrders(true);
   if (state.tab === 'calendar') return loadCalendar();
   if (state.tab === 'products') return loadProducts();
+  if (state.tab === 'services') return loadServices();
   if (state.tab === 'health') return loadHealth();
   if (state.tab === 'ai') return setTimeout(() => $('#chatInput')?.focus(), 30);
 }
@@ -625,6 +659,8 @@ function closeModal() {
   $('#modal').classList.add('hidden');
   state.current = null;
   state.editingProduct = null;
+  state.productCategory = null;
+  state.editingService = null;
 }
 
 $('#modal').onclick = async e => {
@@ -649,51 +685,169 @@ async function loadProducts() {
   try {
     const d = await api('/admin/api/products');
     state.products = d.items || [];
+    state.categories = d.categories || [];
     renderProducts();
   } catch (error) { handleError(error); }
 }
 
+function productCardHtml(p) {
+  const old = p.old_price ? `<span class="product-old">${esc(money(p.old_price))}</span>` : '';
+  const sale = p.sale ? `<span class="badge ok">${esc(p.sale)}</span>` : '';
+  const hidden = p.active ? '' : '<span class="badge bad">скрыт</span>';
+  const imageUrl = p.image_url || '/admin/api/product-placeholder.jpg';
+  return `<button type="button" class="product-card ${p.active ? '' : 'inactive'}" data-product="${p.id}">
+    <div class="product-thumb"><img src="${esc(imageUrl)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/admin/api/product-placeholder.jpg'"></div>
+    <div class="product-top">
+      <div class="product-emoji">${esc(p.emoji || '🛍️')}</div>
+      <div class="product-tags">${sale}${hidden}</div>
+    </div>
+    <div>
+      <div class="product-name">${esc(title(p.name))}</div>
+      <div class="hint">${esc(title(p.category || 'другое'))}</div>
+    </div>
+    <div class="product-desc">${esc(p.description || 'Без описания')}</div>
+    <div><span class="product-price">${esc(money(p.price))}</span>${old}</div>
+  </button>`;
+}
+
 function renderProducts() {
   const q = state.productQuery.trim().toLowerCase();
-  const list = state.products.filter(p =>
-    !q || String(p.name || '').toLowerCase().includes(q) || String(p.category || '').toLowerCase().includes(q)
-  );
+  let categories = state.categories.map(c => ({ ...c }));
+  if (!categories.length) {
+    // Резерв для ответа без categories (например, старый сервер или тесты).
+    const grouped = new Map();
+    for (const p of state.products) {
+      const name = String(p.category || 'другое');
+      const key = name.toLowerCase();
+      if (!grouped.has(key)) grouped.set(key, { id: null, name, total: 0, active: 0 });
+      const item = grouped.get(key);
+      item.total += 1;
+      if (p.active) item.active += 1;
+    }
+    categories = [...grouped.values()];
+  }
+  const matches = p => !q || String(p.name || '').toLowerCase().includes(q);
+  const found = q ? state.products.filter(matches).length : state.products.length;
   const active = state.products.filter(p => p.active).length;
-  $('#productsMeta').textContent = 'Всего: ' + state.products.length + ' · в каталоге: ' + active + (q ? ' · найдено: ' + list.length : '');
-  $('#productGrid').innerHTML = list.length ? list.map(p => {
-    const old = p.old_price ? `<span class="product-old">${esc(money(p.old_price))}</span>` : '';
-    const sale = p.sale ? `<span class="badge ok">${esc(p.sale)}</span>` : '';
-    const hidden = p.active ? '' : '<span class="badge bad">скрыт</span>';
-    const imageUrl = p.image_url || '/admin/api/product-placeholder.jpg';
-    return `<button type="button" class="product-card ${p.active ? '' : 'inactive'}" data-product="${p.id}">
-      <div class="product-thumb"><img src="${esc(imageUrl)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/admin/api/product-placeholder.jpg'"></div>
-      <div class="product-top">
-        <div class="product-emoji">${esc(p.emoji || '🛍️')}</div>
-        <div class="product-tags">${sale}${hidden}</div>
+  $('#productsMeta').textContent = 'Категорий: ' + categories.length + ' · товаров: ' + state.products.length + ' · в каталоге: ' + active + (q ? ' · найдено: ' + found : '');
+  const blocks = categories.map(cat => {
+    const all = state.products.filter(p => String(p.category || '').toLowerCase() === String(cat.name).toLowerCase());
+    const list = all.filter(matches);
+    if (q && !list.length) return '';
+    const hiddenCount = all.filter(p => !p.active).length;
+    const countLabel = all.length + ' тов.' + (hiddenCount ? ' · скрыто: ' + hiddenCount : '');
+    const cards = list.length
+      ? list.map(productCardHtml).join('')
+      : '<div class="category-empty">В категории пока нет товаров — нажмите «+ Товар».</div>';
+    const hasId = cat.id !== null && cat.id !== undefined;
+    return `<section class="category-block">
+      <div class="category-head">
+        <div><h3>${esc(title(cat.name))}</h3><span class="hint">${esc(countLabel)}</span></div>
+        <div class="category-actions">
+          <button type="button" class="ghost small" data-add-product="${esc(cat.name)}">+ Товар</button>
+          ${hasId ? `<button type="button" class="ghost small" data-rename-category="${esc(cat.id)}">Переименовать</button>` : ''}
+          ${hasId && !all.length ? `<button type="button" class="ghost small" data-delete-category="${esc(cat.id)}">Удалить</button>` : ''}
+        </div>
       </div>
-      <div>
-        <div class="product-name">${esc(title(p.name))}</div>
-        <div class="hint">${esc(title(p.category || 'другое'))}</div>
-      </div>
-      <div class="product-desc">${esc(p.description || 'Без описания')}</div>
-      <div><span class="product-price">${esc(money(p.price))}</span>${old}</div>
-    </button>`;
-  }).join('') : '<div class="product-empty">Товары не найдены</div>';
+      <div class="product-grid">${cards}</div>
+    </section>`;
+  }).filter(Boolean).join('');
+  $('#productGrid').innerHTML = blocks || `<div class="product-empty">${q ? 'Товары не найдены' : 'Категорий пока нет — добавьте первую в поле выше'}</div>`;
 }
 
 $('#productQuery').oninput = e => { state.productQuery = e.target.value; renderProducts(); };
-$('#addProduct').onclick = () => openProduct(null);
+$('#categoryForm').onsubmit = async e => {
+  e.preventDefault();
+  const input = $('#newCategoryName');
+  const name = input.value.trim();
+  if (!name) { toast('Укажите название категории'); input.focus(); return; }
+  const btn = $('#addCategory');
+  btn.disabled = true;
+  try {
+    const d = await api('/admin/api/categories', { method: 'POST', body: JSON.stringify({ name }) });
+    input.value = '';
+    toast(d.message || 'Категория добавлена');
+    state.productQuery = '';
+    $('#productQuery').value = '';
+    await loadProducts();
+  } catch (error) {
+    if (error.status === 401) handleError(error);
+    else toast(error.message);
+  } finally { btn.disabled = false; }
+};
 $('#productGrid').onclick = e => {
+  const addBtn = e.target.closest('[data-add-product]');
+  if (addBtn) return openProduct(null, addBtn.dataset.addProduct);
+  const renameBtn = e.target.closest('[data-rename-category]');
+  if (renameBtn) return openCategoryRename(renameBtn.dataset.renameCategory);
+  const deleteBtn = e.target.closest('[data-delete-category]');
+  if (deleteBtn) return deleteCategory(deleteBtn.dataset.deleteCategory);
   const card = e.target.closest('[data-product]');
   if (card) openProduct(card.dataset.product);
 };
 
-function openProduct(id) {
+function openCategoryRename(id) {
+  const category = state.categories.find(c => String(c.id) === String(id));
+  if (!category) return toast('Категория не найдена');
+  state.editingProduct = null;
+  state.editingService = null;
+  $('#modalCard').innerHTML = `
+    <form id="categoryRenameForm" novalidate>
+      <div class="modal-head">
+        <div><h2>Переименовать категорию</h2><span class="hint">Товары категории обновятся автоматически</span></div>
+        <button type="button" class="ghost small" data-close="1">Закрыть</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full"><label for="cfName">Название категории</label><input id="cfName" maxlength="100" value="${esc(category.name)}" autocomplete="off"></div>
+      </div>
+      <div class="error" id="categoryError"></div>
+      <div class="modal-actions">
+        <button class="primary" type="submit" id="categorySave">Сохранить</button>
+        <button class="ghost" type="button" data-close="1">Отмена</button>
+      </div>
+    </form>`;
+  $('#modal').classList.remove('hidden');
+  setTimeout(() => { $('#cfName').focus(); $('#cfName').select(); }, 30);
+  $('#categoryRenameForm').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('#cfName').value.trim();
+    if (!name) { $('#categoryError').textContent = 'Укажите название категории'; return; }
+    const btn = $('#categorySave');
+    btn.disabled = true;
+    try {
+      const d = await api('/admin/api/categories/' + encodeURIComponent(category.id), { method: 'PUT', body: JSON.stringify({ name }) });
+      closeModal();
+      toast(d.message || 'Категория переименована');
+      await loadProducts();
+    } catch (error) {
+      if (error.status === 401) handleError(error);
+      $('#categoryError').textContent = error.message;
+      btn.disabled = false;
+    }
+  };
+}
+
+async function deleteCategory(id) {
+  if (!confirm('Удалить пустую категорию?')) return;
+  try {
+    const d = await api('/admin/api/categories/' + encodeURIComponent(id), { method: 'DELETE' });
+    toast(d.message || 'Категория удалена');
+    await loadProducts();
+  } catch (error) {
+    if (error.status === 401) handleError(error);
+    else toast(error.message);
+  }
+}
+
+function openProduct(id, categoryName = null) {
   const product = id ? state.products.find(p => String(p.id) === String(id)) : null;
   if (id && !product) return toast('Товар не найден');
+  const fixedCategory = product ? String(product.category || '') : String(categoryName || '').trim();
+  if (!fixedCategory) return toast('Сначала создайте категорию вкладке «Товары»');
   state.editingProduct = product ? product.id : null;
-  const p = product || { name: '', category: '', price: '', old_price: null, emoji: '🛍️', description: '', sale: '', active: 1 };
-  const categories = [...new Set(state.products.map(x => x.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  state.productCategory = fixedCategory;
+  state.editingService = null;
+  const p = product || { name: '', category: fixedCategory, price: '', old_price: null, emoji: '🛍️', description: '', sale: '', active: 1 };
   $('#modalCard').innerHTML = `
     <form id="productForm" novalidate>
       <div class="modal-head">
@@ -703,8 +857,7 @@ function openProduct(id) {
       </div>
       <div class="form-grid">
         <div class="field full"><label for="pfName">Название</label><input id="pfName" maxlength="200" autocomplete="off"></div>
-        <div class="field"><label for="pfCategory">Категория</label><input id="pfCategory" list="pfCategories" maxlength="100" autocomplete="off">
-          <datalist id="pfCategories">${categories.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
+        <div class="field"><label>Категория</label><div class="fixed-field">${esc(title(fixedCategory))}</div></div>
         <div class="field"><label for="pfEmoji">Эмодзи</label><input id="pfEmoji" maxlength="16" autocomplete="off"></div>
         <div class="field"><label for="pfPrice">Цена, ${esc(state.symbol)}</label><input id="pfPrice" type="number" min="0" step="1" inputmode="numeric"></div>
         <div class="field"><label for="pfOld">Старая цена, ${esc(state.symbol)}</label><input id="pfOld" type="number" min="0" step="1" inputmode="numeric" placeholder="необязательно"></div>
@@ -730,7 +883,6 @@ function openProduct(id) {
       </div>
     </form>`;
   $('#pfName').value = p.name || '';
-  $('#pfCategory').value = p.category || '';
   $('#pfEmoji').value = p.emoji || '';
   $('#pfPrice').value = p.price === null || p.price === undefined ? '' : p.price;
   $('#pfOld').value = p.old_price ? p.old_price : '';
@@ -803,7 +955,7 @@ function openProduct(id) {
     try {
       payload = {
         name: $('#pfName').value.trim(),
-        category: $('#pfCategory').value.trim(),
+        category: fixedCategory,
         emoji: $('#pfEmoji').value.trim(),
         price: parsePrice($('#pfPrice').value, 'цену', true),
         old_price: parsePrice($('#pfOld').value, 'старую цену', false),
@@ -812,7 +964,6 @@ function openProduct(id) {
         active: $('#pfActive').value === '1' ? 1 : 0,
       };
       if (!payload.name) throw new Error('Укажите название товара');
-      if (!payload.category) throw new Error('Укажите категорию');
     } catch (error) { errBox.textContent = error.message; return; }
     const btn = $('#productSave');
     btn.disabled = true;
@@ -840,6 +991,139 @@ function openProduct(id) {
       closeModal();
       toast(wasEdit ? 'Товар сохранён' : 'Товар добавлен');
       loadProducts();
+    } catch (error) {
+      if (error.status === 401) handleError(error);
+      errBox.textContent = error.message;
+      btn.disabled = false;
+    }
+  };
+}
+
+/* ── services ── */
+async function loadServices() {
+  try {
+    const d = await api('/admin/api/services');
+    state.services = d.items || [];
+    renderServices();
+  } catch (error) { handleError(error); }
+}
+
+function renderServices() {
+  const q = state.serviceQuery.trim().toLowerCase();
+  const list = state.services.filter(s =>
+    !q || String(s.name || '').toLowerCase().includes(q) || String(s.category || '').toLowerCase().includes(q)
+  );
+  const active = state.services.filter(s => s.active).length;
+  $('#servicesMeta').textContent = 'Всего: ' + state.services.length + ' · в каталоге: ' + active + (q ? ' · найдено: ' + list.length : '');
+  $('#serviceGrid').innerHTML = list.length ? list.map(s => {
+    const hidden = s.active ? '' : '<span class="badge bad">скрыта</span>';
+    return `<button type="button" class="product-card ${s.active ? '' : 'inactive'}" data-service-card="${s.id}">
+      <div class="product-top">
+        <div class="product-emoji">◷</div>
+        <div class="product-tags">${hidden}</div>
+      </div>
+      <div>
+        <div class="product-name">${esc(title(s.name))}</div>
+        <div class="hint">${esc(title(s.category || 'другое'))}</div>
+      </div>
+      <div class="product-desc">Длительность: ${esc(s.duration)} мин</div>
+      <div><span class="product-price">${esc(money(s.price))}</span></div>
+    </button>`;
+  }).join('') : '<div class="product-empty">Услуги не найдены</div>';
+}
+
+$('#serviceQuery').oninput = e => { state.serviceQuery = e.target.value; renderServices(); };
+$('#addService').onclick = () => openService(null);
+$('#serviceGrid').onclick = e => {
+  const card = e.target.closest('[data-service-card]');
+  if (card) openService(card.dataset.serviceCard);
+};
+
+function openService(id) {
+  const service = id ? state.services.find(s => String(s.id) === String(id)) : null;
+  if (id && !service) return toast('Услуга не найдена');
+  state.editingService = service ? service.id : null;
+  state.editingProduct = null;
+  state.productCategory = null;
+  const s = service || { name: '', category: '', duration: 60, price: '', active: 1 };
+  const categories = [...new Set(state.services.map(x => x.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  $('#modalCard').innerHTML = `
+    <form id="serviceForm" novalidate>
+      <div class="modal-head">
+        <div><h2>${service ? 'Услуга #' + service.id : 'Новая услуга'}</h2>
+          <span class="hint">${service ? (service.active ? 'В каталоге' : 'Скрыта из каталога') : 'Заполните карточку услуги'}</span></div>
+        <button type="button" class="ghost small" data-close="1">Закрыть</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full"><label for="sfName">Название</label><input id="sfName" maxlength="200" autocomplete="off"></div>
+        <div class="field"><label for="sfCategory">Категория</label><input id="sfCategory" list="sfCategories" maxlength="100" autocomplete="off">
+          <datalist id="sfCategories">${categories.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
+        <div class="field"><label for="sfDuration">Длительность, мин</label><input id="sfDuration" type="number" min="5" max="1440" step="5" inputmode="numeric"></div>
+        <div class="field"><label for="sfPrice">Цена, ${esc(state.symbol)}</label><input id="sfPrice" type="number" min="0" step="1" inputmode="numeric"></div>
+        <div class="field"><label for="sfActive">Статус</label><select id="sfActive"><option value="1">В каталоге</option><option value="0">Скрыта</option></select></div>
+      </div>
+      <div class="error" id="serviceError"></div>
+      <div class="modal-actions">
+        <button class="primary" type="submit" id="serviceSave">Сохранить</button>
+        ${service ? '<button class="danger" type="button" id="serviceDelete">Удалить услугу</button>' : ''}
+        <button class="ghost" type="button" data-close="1">Отмена</button>
+      </div>
+    </form>`;
+  $('#sfName').value = s.name || '';
+  $('#sfCategory').value = s.category || '';
+  $('#sfDuration').value = s.duration === null || s.duration === undefined ? '' : s.duration;
+  $('#sfPrice').value = s.price === null || s.price === undefined ? '' : s.price;
+  $('#sfActive').value = s.active ? '1' : '0';
+  $('#modal').classList.remove('hidden');
+  setTimeout(() => $('#sfName').focus(), 30);
+  if ($('#serviceDelete')) {
+    $('#serviceDelete').onclick = async () => {
+      const btn = $('#serviceDelete');
+      const errBox = $('#serviceError');
+      errBox.textContent = '';
+      if (!confirm('Удалить услугу «' + title(service.name) + '»?')) return;
+      btn.disabled = true;
+      try {
+        const d = await api('/admin/api/services/' + encodeURIComponent(service.id), { method: 'DELETE' });
+        closeModal();
+        toast(d.message || 'Услуга удалена');
+        loadServices();
+      } catch (error) {
+        if (error.status === 401) handleError(error);
+        errBox.textContent = error.message;
+        btn.disabled = false;
+      }
+    };
+  }
+  $('#serviceForm').onsubmit = async e => {
+    e.preventDefault();
+    const errBox = $('#serviceError');
+    errBox.textContent = '';
+    const wasEdit = state.editingService !== null;
+    let payload;
+    try {
+      payload = {
+        name: $('#sfName').value.trim(),
+        category: $('#sfCategory').value.trim(),
+        duration: parsePrice($('#sfDuration').value, 'длительность', true),
+        price: parsePrice($('#sfPrice').value, 'цену', true),
+        active: $('#sfActive').value === '1' ? 1 : 0,
+      };
+      if (!payload.name) throw new Error('Укажите название услуги');
+      if (!payload.category) throw new Error('Укажите категорию');
+      if (payload.duration < 5 || payload.duration > 1440) throw new Error('Длительность: от 5 до 1440 минут');
+    } catch (error) { errBox.textContent = error.message; return; }
+    const btn = $('#serviceSave');
+    btn.disabled = true;
+    try {
+      if (wasEdit) {
+        await api('/admin/api/services/' + encodeURIComponent(state.editingService), { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await api('/admin/api/services', { method: 'POST', body: JSON.stringify(payload) });
+      }
+      closeModal();
+      toast(wasEdit ? 'Услуга сохранена' : 'Услуга добавлена');
+      loadServices();
     } catch (error) {
       if (error.status === 401) handleError(error);
       errBox.textContent = error.message;
@@ -890,10 +1174,12 @@ function renderCalendar() {
       const tip = [b.time, b.user_name || '—', title(b.service_name || '—'), money(b.price), (statusMap[b.status] || [b.status])[0]].join(' · ');
       return `<button type="button" class="cal-booking ${esc(b.status)}" data-booking="${b.id}" title="${esc(tip)}"><b>${esc(b.time)}</b> ${esc(b.user_name || '—')} · ${esc(title(b.service_name || '—'))}</button>`;
     }).join('') : '';
-    const dayLabel = inMonth
-      ? `<button type="button" class="cal-day-btn" data-add-day="${key}" title="Добавить запись на ${esc(key)}">${d.getDate()}</button>`
-      : `<span>${d.getDate()}</span>`;
-    html += `<div class="cal-cell ${inMonth ? '' : 'other'} ${key === today ? 'today' : ''}">
+    const dayLabel = `<span class="cal-day-date">${d.getDate()}</span>`;
+    const classes = ['cal-cell', inMonth ? 'clickable' : 'other', key === today ? 'today' : ''].filter(Boolean).join(' ');
+    const addAttrs = inMonth
+      ? ` data-add-day="${key}" role="button" tabindex="0" title="Добавить запись на ${esc(key)}"`
+      : '';
+    html += `<div class="${classes}"${addAttrs}>
       <div class="cal-daynum">${dayLabel}${inMonth && list.length ? `<span class="cal-day-count">${list.length}</span>` : ''}</div>${chips}
     </div>`;
   }
@@ -909,10 +1195,18 @@ $('#calPrev').onclick = () => shiftCalendar(-1);
 $('#calNext').onclick = () => shiftCalendar(1);
 $('#calToday').onclick = () => { state.calendar.month = monthKey(new Date()); loadCalendar(); };
 $('#calGrid').onclick = e => {
-  const addBtn = e.target.closest('[data-add-day]');
-  if (addBtn) return openBookingCreate(addBtn.dataset.addDay);
-  const btn = e.target.closest('[data-booking]');
-  if (btn) openBookingEdit(btn.dataset.booking);
+  const booking = e.target.closest('[data-booking]');
+  if (booking) return openBookingEdit(booking.dataset.booking);
+  const cell = e.target.closest('.cal-cell[data-add-day]');
+  if (cell) return openBookingCreate(cell.dataset.addDay);
+};
+$('#calGrid').onkeydown = e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if (e.target.closest('[data-booking]')) return;
+  const cell = e.target.closest('.cal-cell[data-add-day]');
+  if (!cell) return;
+  e.preventDefault();
+  openBookingCreate(cell.dataset.addDay);
 };
 
 function bookingStatusBadge(status) {

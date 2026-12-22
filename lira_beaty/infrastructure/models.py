@@ -110,6 +110,13 @@ class Product(Base):
     )
 
 
+class ProductCategory(Base):
+    __tablename__ = "product_categories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class ProductOrder(Base):
     __tablename__ = "product_orders"
     __table_args__ = (

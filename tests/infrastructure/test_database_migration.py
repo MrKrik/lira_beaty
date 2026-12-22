@@ -36,6 +36,7 @@ EXPECTED_INDEXES = {
     "idx_products_active_category",
     "product_orders_user_created",
     "product_order_items_order",
+    "uq_product_categories_name_lower",
 }
 
 
@@ -89,10 +90,11 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertTrue(EXPECTED_INDEXES <= _public_indexes())
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0002_product_images",
+            "0003_product_categories",
         )
         self.assertEqual(fetch_scalar("select count(*) from services"), 6)
         self.assertEqual(fetch_scalar("select count(*) from products"), 6)
+        self.assertGreater(fetch_scalar("select count(*) from product_categories"), 0)
 
         service = fetch_one(
             "select duration, price, category, active from services "
@@ -129,7 +131,7 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertEqual(fetch_scalar("select count(*) from products"), 6)
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0002_product_images",
+            "0003_product_categories",
         )
 
     def test_seed_defaults_skips_non_empty_catalog(self):
@@ -149,6 +151,24 @@ class PostgresMigrationTests(unittest.TestCase):
         # Товары заполняются независимо от услуг.
         self.assertEqual(fetch_scalar("select count(*) from products"), 6)
 
+    def test_product_categories_migration_backfills_existing_products(self):
+        command.downgrade(_alembic_config(), "0002_product_images")
+        execute_sql(
+            "insert into products(name, category, price, emoji, description, active) "
+            "values ('Крем', ' Уход ', 100, '', '', 1), "
+            "('Тоник', 'уход', 200, '', '', 1), "
+            "('Без категории', '', 300, '', '', 1)"
+        )
+
+        command.upgrade(_alembic_config(), "head")
+        rows = fetch_all("select name from product_categories")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"].strip().lower(), "уход")
+        self.assertEqual(
+            fetch_scalar("select count(*) from products where category = 'Уход'"),
+            0,
+        )
+
     def test_downgrade_and_upgrade_roundtrip(self):
         command.downgrade(_alembic_config(), "base")
         self.assertFalse(APP_TABLES & _public_tables())
@@ -158,7 +178,7 @@ class PostgresMigrationTests(unittest.TestCase):
         self.assertTrue(EXPECTED_INDEXES <= _public_indexes())
         self.assertEqual(
             fetch_scalar("select version_num from alembic_version"),
-            "0002_product_images",
+            "0003_product_categories",
         )
 
 

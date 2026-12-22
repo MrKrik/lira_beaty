@@ -10,6 +10,12 @@ from .calendar import (
     calendar_list,
     services_list,
 )
+from .categories import (
+    categories_list,
+    category_create,
+    category_delete,
+    category_update,
+)
 from .health import health, invoice_check
 from .orders import cancel_order, order_detail, orders, overview
 from .pages import admin_page
@@ -22,6 +28,7 @@ from .products import (
     product_update,
     products_list,
 )
+from .services import service_create, service_delete, service_update
 from ..web.routes.observability import (
     observability_middleware,
     setup_observability_routes,
@@ -43,6 +50,10 @@ def setup_admin_routes(app: web.Application) -> None:
             web.post("/admin/api/orders/{booking_id}/cancel", cancel_order),
             web.get("/admin/api/products", products_list),
             web.post("/admin/api/products", product_create),
+            web.get("/admin/api/categories", categories_list),
+            web.post("/admin/api/categories", category_create),
+            web.put("/admin/api/categories/{category_id}", category_update),
+            web.delete("/admin/api/categories/{category_id}", category_delete),
             web.get(
                 "/admin/api/product-placeholder.jpg", product_image_placeholder
             ),
@@ -54,6 +65,9 @@ def setup_admin_routes(app: web.Application) -> None:
             web.put("/admin/api/products/{product_id}", product_update),
             web.get("/admin/api/calendar", calendar_list),
             web.get("/admin/api/services", services_list),
+            web.post("/admin/api/services", service_create),
+            web.put("/admin/api/services/{service_id}", service_update),
+            web.delete("/admin/api/services/{service_id}", service_delete),
             web.get("/admin/api/health", health),
             web.post("/admin/api/health/invoice", invoice_check),
             web.post("/admin/api/ai/parse", ai_parse),

@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from ..infrastructure import database, storage
 from ..infrastructure.logging_setup import get_logger
 from ..infrastructure.models import Product
+from .categories import _category_items, ensure_category
 
 logger = get_logger(__name__)
 
@@ -173,10 +174,12 @@ async def products_list(_: web.Request) -> web.Response:
                 )
             )
         ).mappings().all()
+        categories = await _category_items(session)
     items = [_decorate(row) for row in rows]
     return web.json_response(
         {
             "items": items,
+            "categories": categories,
             "total": len(items),
             "active": sum(1 for item in items if item["active"]),
         }
@@ -194,6 +197,8 @@ async def product_create(request: web.Request) -> web.Response:
     async with database.async_session() as session:
         product = Product(**data)
         session.add(product)
+        category = await ensure_category(session, product.category)
+        product.category = category.name
         await session.flush()
         item = await _product_row(session, product.id)
     return web.json_response({"ok": True, "item": item}, status=201)
@@ -221,6 +226,9 @@ async def product_update(request: web.Request) -> web.Response:
             )
             if not product:
                 return _err("Товар не найден", 404)
+            if "category" in data:
+                category = await ensure_category(session, data["category"])
+                data["category"] = category.name
             for key, value in data.items():
                 setattr(product, key, value)
             await session.flush()
