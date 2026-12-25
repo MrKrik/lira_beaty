@@ -15,7 +15,7 @@ concurrency:
 jobs:
   lint:
     name: Линтеры и проверка синтаксиса
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
 
@@ -42,7 +42,7 @@ jobs:
 
   tests:
     name: Тесты
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16.4-bookworm
@@ -94,7 +94,7 @@ jobs:
   docker:
     name: Сборка Docker-образа
     needs: [lint, tests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
 
