@@ -99,12 +99,18 @@ async def main() -> None:
         observability_runner = await start_observability_server(
             METRICS_HOST, METRICS_PORT
         )
-        await bot.set_chat_menu_button(
-            menu_button=MenuButtonWebApp(
-                text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL)
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(
+                    text="Записаться", web_app=WebAppInfo(url=WEBAPP_URL)
+                )
             )
-        )
-        await setup_commands(bot)
+        except Exception as exc:
+            logger.warning("menu_button_failed", error=str(exc))
+        try:
+            await setup_commands(bot)
+        except Exception as exc:
+            logger.warning("commands_setup_failed", error=str(exc))
         logger.info("app_started", port=PORT, webapp_url=WEBAPP_URL)
         await dp.start_polling(bot)
     finally:

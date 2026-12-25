@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Линтеры и проверка синтаксиса
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.13.2"
+          cache: pip
+
+      - name: Установить зависимости
+        run: pip install --requirement requirements.txt --requirement requirements-dev.txt
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Проверка синтаксиса Python
+        run: python -m compileall -q lira_beaty tests scripts api_server.py admin_server.py bot.py bot_only.py launcher.py
+
+      - uses: actions/setup-node@v4.1.0
+        with:
+          node-version: "22.14.0"
+
+      - name: Проверка синтаксиса inline-JS
+        run: python scripts/check_js.py
+
+  tests:
+    name: Тесты
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.4-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lira_beauty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lira_beauty_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.4.9-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      BOT_TOKEN: "123456:TEST_TOKEN_FOR_CI"
+      WEBAPP_URL: https://example.test
+      API_BASE_URL: http://localhost:8080
+      ADMIN_PASSWORD: test-admin-password
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/lira_beauty_test
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/lira_beauty_test
+      REDIS_URL: redis://localhost:6379/0
+      REDIS_TEST_URL: redis://localhost:6379/0
+      OLLAMA_HOST: http://127.0.0.1:11434
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.13.2"
+          cache: pip
+
+      - name: Установить зависимости
+        run: pip install --requirement requirements.txt
+
+      - name: Запустить тесты
+        run: python -m unittest discover -s tests -v
+
+  docker:
+    name: Сборка Docker-образа
+    needs: [lint, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: docker/setup-buildx-action@v3.8.0
+
+      - name: Собрать образ приложения
+        uses: docker/build-push-action@v6.10.0
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: lira-beauty-app:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Проверить, что контейнер работает не от root
+        run: |
+          test "$(docker run --rm --entrypoint id -u lira-beauty-app:ci)" != "0"
+          docker run --rm --entrypoint id lira-beauty-app:ci
+
+      - name: Проверить docker-compose.yml
+        run: |
+          cp .env.example .env
+          docker compose config --quiet

@@ -16,9 +16,7 @@ except ImportError:  # discover -s tests
     from _pg import TestDatabase, run
     from _state import use_memory_state
 
-from lira_beaty.admin import create_admin_app
 from lira_beaty.infrastructure import healthchecks
-from lira_beaty.web.app import create_app
 
 admin_auth = importlib.import_module("lira_beaty.admin.auth")
 admin_health = importlib.import_module("lira_beaty.admin.health")

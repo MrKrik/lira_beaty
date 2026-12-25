@@ -5,7 +5,6 @@ import asyncio
 from aiohttp import web
 
 from ..integrations.ai_commands import (
-    ACTION_LABELS,
     TYPE_LABELS,
     AiError,
     analyze_command,

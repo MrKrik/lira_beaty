@@ -11,14 +11,41 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### AI-ассистент (Ollama), Redis и S3-хранилище (MinIO) через Docker Compose
-Ollama, Redis и MinIO (S3-хранилище картинок) вынесены в отдельные сервисы `docker-compose.yml`:
+### Весь стек в Docker Compose (рекомендуется)
+
+`docker-compose.yml` поднимает весь проект: `api` (Mini App API и `/admin`), `bot` (Telegram polling), `admin` (отдельная админ-панель на `8081`), `postgres`, `redis`, `ollama` и `minio`. Перед запуском:
+
+```bash
+cp .env.example .env   # заполните BOT_TOKEN, WEBAPP_URL и API_BASE_URL
+docker compose up -d --build
+docker compose ps
+```
+
+Что происходит при старте:
+
+- `api`, `bot` и `admin` собираются из одного `Dockerfile` (Python 3.13.2, версии зависимостей зафиксированы в `requirements.txt`). Версии сервисных образов тоже закреплены: `postgres:16.4-bookworm`, `redis:7.4.9-alpine`, `ollama/ollama:0.40.25`, `coollabsio/minio:RELEASE.2025-10-15T17-29-55Z`.
+- `ollama-warmup` после готовности `ollama` скачивает модель `OLLAMA_MODEL` и делает пробный запрос, чтобы веса были загружены в память. `api`, `bot` и `admin` стартуют только после его успешного завершения (`service_completed_successfully`). Модель хранится в томе `ollama-models`, поэтому при следующих запусках скачивание не требуется.
+- Внутренние адреса (`postgres:5432`, `redis:6379`, `ollama:11434`, `minio:9000`) подставляются в окружение автоматически и переопределяют локальные значения из `.env`. Публичные `WEBAPP_URL`, `API_BASE_URL` и остальные настройки берутся из `.env`.
+- Приложение работает не от root, а от пользователя `lira` (uid 10001): код в `/app` принадлежит root и доступен только на чтение и исполнение; записывать процесс может только `lira_beaty/web/static/config.js`. У контейнеров `api`, `bot` и `admin` сброшены capabilities и включён `no-new-privileges`.
+- Адреса на хосте: Mini App API и `/admin` — `http://localhost:8080`, отдельная админка — `http://localhost:8081/admin`, детальный `/health` и `/metrics` — `http://127.0.0.1:9090/health` и `/metrics`, MinIO — `http://localhost:9000` (консоль `http://localhost:9001`), Ollama — `http://localhost:11434`, PostgreSQL — `localhost:5432`, Redis — `localhost:6379`. Порты можно переопределить переменными `API_PORT`, `ADMIN_PORT`, `API_METRICS_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, `OLLAMA_PORT`, `S3_PORT`, `S3_CONSOLE_PORT`.
+- Данные хранятся в томах `postgres-data`, `redis-data`, `ollama-models` и `minio-data` и переживают перезапуск. `docker compose down` останавливает контейнеры, `docker compose down -v` удаляет и данные.
+
+Полезные команды:
+
+```bash
+docker compose logs -f api bot admin
+docker compose ps
+docker compose up -d --build    # пересобрать после изменений кода
+docker compose exec api id      # uid=10001(lira)
+```
+
+### Только инфраструктура: Ollama, Redis и MinIO через Docker Compose
+Если приложение запускается на хосте, можно поднять только инфраструктурные сервисы из того же `docker-compose.yml`:
 ```bash
 docker compose up -d redis ollama minio
-# один раз загрузите модель в контейнер Ollama:
-docker compose exec ollama ollama pull qwen2.5:1.5b
+# модель скачивается и прогревается автоматически сервисом ollama-warmup
 ```
-После этого приложение на хосте работает как обычно: `OLLAMA_HOST` можно оставить пустым (`http://localhost:11434`), `REDIS_URL=redis://127.0.0.1:6379/0`, `S3_ENDPOINT=http://127.0.0.1:9000`. Данные Redis, модели Ollama и файлы MinIO хранятся в именованных томах (`redis-data`, `ollama-models`, `minio-data`) и переживают перезапуск контейнеров. Если приложение тоже запускается в Docker-сети Compose, используйте адреса `http://ollama:11434`, `redis://redis:6379/0` и `http://minio:9000`.
+После этого приложение на хосте работает как обычно: `OLLAMA_HOST` можно оставить пустым (`http://localhost:11434`), `REDIS_URL=redis://127.0.0.1:6379/0`, `S3_ENDPOINT=http://127.0.0.1:9000`. Данные Redis, модели Ollama и файлы MinIO хранятся в именованных томах (`redis-data`, `ollama-models`, `minio-data`) и переживают перезапуск контейнеров. Если приложение тоже запускается в Docker-сети Compose, используйте адреса `http://ollama:11434`, `redis://redis:6379/0` и `http://minio:9000` (в полном стеке они подставляются автоматически).
 
 MinIO доступен по S3 API на `http://127.0.0.1:9000`, веб-консоль — на `http://127.0.0.1:9001` (логин и пароль берутся из `S3_ACCESS_KEY` и `S3_SECRET_KEY`, по умолчанию `minioadmin` / `minioadmin`; в `docker-compose.yml` это же значение получает `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`). Бакет `S3_BUCKET` (по умолчанию `lira-beauty`) создаётся автоматически при первой загрузке картинки. Если `S3_ENDPOINT` пуст или `boto3` не установлен, загрузка картинок отключается: карточки показывают заглушку, а админка и AI-ассистент отвечают понятной ошибкой хранилища.
 
@@ -163,6 +190,24 @@ API_BASE_URL=https://lira-backend.tuna.am
 4. Перезапустите `bot.py`, обновите страницу frontend-туннеля.
 
 `lira_beaty/web/static/config.js` генерируется ботом из `API_BASE_URL` и перезаписывается при каждом запуске; тот же адрес отдаётся по `GET /config.js` напрямую из env без кэширования. `lira_beaty/web/static/config.local.js` бот не трогает, он загружается после `config.js` и переопределяет `API_BASE`; файл добавлен в `.gitignore`. Если backend и frontend используют один и тот же туннель, `config.local.js` не нужен. Если картинка товара не загрузилась с адреса `API_BASE` (например, старый туннель уже недоступен), Mini App автоматически пробует тот же путь на текущем origin страницы и затем заглушку — поэтому смена адреса tuna не ломает изображения.
+
+## CI (GitHub Actions)
+
+Workflow `.github/workflows/ci.yml` запускается на каждый push и pull request и состоит из трёх задач:
+
+- **lint** — `ruff check .` (правила из `ruff.toml`), `python -m compileall` и проверка синтаксиса inline-JS в `admin.html` и `index.html` (скрипт `scripts/check_js.py`, нужен Node.js).
+- **tests** — `python -m unittest discover -s tests -v` с сервисными контейнерами `postgres:16.4-bookworm` и `redis:7.4.9-alpine`; тестовые переменные окружения заданы в workflow.
+- **docker** — сборка образа `Dockerfile` через `docker/build-push-action` (без публикации, с кэшем GitHub Actions), проверка что контейнер работает не от root, и валидация `docker-compose.yml` через `docker compose config`.
+
+Локально те же проверки:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+python -m compileall -q lira_beaty tests scripts api_server.py admin_server.py bot.py bot_only.py launcher.py
+python scripts/check_js.py
+python -m unittest discover -s tests
+```
 
 ## Проверка
 Откройте `API_BASE_URL/api/services`. Должен вернуться JSON с полями `services` и `categories`. Категории также доступны через `GET /api/categories`, а фильтрация — через `?category=...` у `/api/services` и `/api/products`. В ответе `GET /api/products` у каждого товара есть `image_url` (`/api/products/{id}/image`, если картинка загружена, иначе `/static/product-placeholder.jpg`) и `has_image`; сама картинка отдаётся по `GET /api/products/{id}/image`, а без картинки — 404, и Mini App показывает стандартную заглушку с логотипом Lira Beauty (`lira_beaty/web/static/product-placeholder.jpg`).

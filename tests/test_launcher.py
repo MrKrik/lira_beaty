@@ -1,4 +1,3 @@
-import asyncio
 import os
 import queue
 import sys

@@ -34,7 +34,10 @@ async def main() -> None:
             )
         except Exception as exc:
             logger.warning("menu_button_failed", error=str(exc))
-        await setup_commands(bot)
+        try:
+            await setup_commands(bot)
+        except Exception as exc:
+            logger.warning("commands_setup_failed", error=str(exc))
         logger.info("telegram_bot_started")
         await dp.start_polling(bot)
     finally:

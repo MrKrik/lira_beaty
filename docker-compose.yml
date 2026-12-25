@@ -1,16 +1,137 @@
-# Инфраструктура для локального запуска и нескольких экземпляров приложения.
+# Полный стек Lira Beauty в одном docker-compose.yml:
+#   api, bot, admin  — приложение из одного образа (Dockerfile)
+#   postgres         — PostgreSQL 16
+#   redis            — временное состояние (AI-заявки, лимиты входа)
+#   ollama           — AI-ассистент
+#   ollama-warmup    — загружает модель и прогревает её до старта приложения
+#   minio            — S3-хранилище картинок товаров
 #
-#   docker compose up -d redis ollama minio
-#   docker compose exec ollama ollama pull qwen2.5:1.5b
+# Перед запуском создайте .env из .env.example и заполните BOT_TOKEN,
+# WEBAPP_URL и API_BASE_URL. Адреса сервисов внутри Docker-сети
+# (postgres, redis, ollama, minio) подставляются автоматически и
+# переопределяют локальные значения из .env.
 #
-# Приложение запускается на хосте как обычно (python bot.py / api_server.py)
-# и подключается к Redis, Ollama и MinIO через 127.0.0.1
-# (значения по умолчанию в .env).
+# Запуск:  docker compose up -d --build
+# Логи:    docker compose logs -f api bot admin
+# Остановка: docker compose down            (данные остаются в volumes)
+#            docker compose down -v         (удалить и volumes)
+
 name: lira-beauty
 
-services:
+x-app-build: &app-build
+  context: .
+  dockerfile: Dockerfile
+
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-lira_beauty}
+  REDIS_URL: redis://redis:6379/0
+  OLLAMA_HOST: http://ollama:11434
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:1.5b}
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+  S3_BUCKET: ${S3_BUCKET:-lira-beauty}
+  S3_REGION: ${S3_REGION:-us-east-1}
+
+x-app-base: &app-base
+  build: *app-build
+  image: lira-beauty-app:${APP_IMAGE_TAG:-local}
+  env_file:
+    - .env
+  environment:
+    <<: *app-environment
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+
+x-app-depends: &app-depends
+  postgres:
+    condition: service_healthy
   redis:
-    image: redis:7-alpine
+    condition: service_healthy
+  minio:
+    condition: service_healthy
+  ollama-warmup:
+    condition: service_completed_successfully
+
+services:
+  api:
+    <<: *app-base
+    command: ["api_server.py"]
+    environment:
+      <<: *app-environment
+      PORT: "8080"
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: "9090"
+    ports:
+      - "${API_PORT:-8080}:8080"
+      # /metrics и детальный /health только на loopback хоста.
+      - "127.0.0.1:${API_METRICS_PORT:-9090}:9090"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=3).status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on: *app-depends
+
+  bot:
+    <<: *app-base
+    command: ["bot_only.py"]
+    depends_on: *app-depends
+
+  admin:
+    <<: *app-base
+    command: ["admin_server.py", "--port", "8081"]
+    environment:
+      <<: *app-environment
+      PORT: "8080"
+      ADMIN_PORT: "8081"
+    ports:
+      - "${ADMIN_PORT:-8081}:8081"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=3).status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on: *app-depends
+
+  postgres:
+    image: postgres:16.4-bookworm
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-lira_beauty}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4.9-alpine
     command:
       - redis-server
       - --appendonly
@@ -30,10 +151,57 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      # Прогретая модель остаётся в памяти, пока приложение работает.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    # Для GPU раскомментируйте подходящий блок и установите NVIDIA Container Toolkit:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Одноразовый init-сервис: скачивает модель в volume ollama-models и
+  # выполняет пробный запрос, чтобы веса были загружены в память до старта
+  # api, bot и admin (они ждут service_completed_successfully).
+  ollama-warmup:
+    image: ollama/ollama:0.40.25
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:1.5b}
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        echo "Pulling model $$OLLAMA_MODEL"
+        ollama pull "$$OLLAMA_MODEL"
+        echo "Warming up model $$OLLAMA_MODEL"
+        ollama run "$$OLLAMA_MODEL" "ping" > /dev/null
+        echo "Model $$OLLAMA_MODEL is ready"
+    restart: "no"
+
   # S3-совместимое хранилище для картинок товаров.
   # API: http://127.0.0.1:9000, консоль: http://127.0.0.1:9001
   minio:
-    image: coollabsio/minio:latest
+    image: coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
@@ -51,29 +219,8 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "${OLLAMA_PORT:-11434}:11434"
-    volumes:
-      - ollama-models:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
-    restart: unless-stopped
-    # Для GPU раскомментируйте подходящий блок и установите NVIDIA Container Toolkit:
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: all
-    #           capabilities: [gpu]
-
 volumes:
+  postgres-data:
   redis-data:
   ollama-models:
   minio-data:
